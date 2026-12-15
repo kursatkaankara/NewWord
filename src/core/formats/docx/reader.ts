@@ -253,9 +253,9 @@ export class BodyParser {
         case 'br': case 'cr': {
           if (this.suppressed()) break;
           const type = attr(el, 'w:type');
-          if (type === 'page') out.push(schema.node('page_break', { kind: 'page' }, null, marks));
-          else if (type === 'column') out.push(schema.node('page_break', { kind: 'column' }, null, marks));
-          else out.push(schema.node('hard_break', null, null, marks));
+          if (type === 'page') out.push(schema.node('page_break', { kind: 'page' }, undefined, marks));
+          else if (type === 'column') out.push(schema.node('page_break', { kind: 'column' }, undefined, marks));
+          else out.push(schema.node('hard_break', null, undefined, marks));
           break;
         }
         case 'fldChar': {
@@ -267,7 +267,7 @@ export class BodyParser {
               f.phase = 'result';
               const code = f.code.trim();
               if (SPECIAL_FIELDS.test(code) && !this.fieldStack.slice(0, -1).some((x) => x.phase === 'code')) {
-                out.push(schema.node('field', { code, result: '' }, null, marks));
+                out.push(schema.node('field', { code, result: '' }, undefined, marks));
                 f.emitted = true;
               }
               const link = this.hyperlinkFromCode(code);
@@ -275,7 +275,7 @@ export class BodyParser {
             }
           } else if (t === 'end') {
             const f = this.fieldStack.pop();
-            if (f && !f.emitted && SPECIAL_FIELDS.test(f.code.trim()) && !this.suppressed()) out.push(schema.node('field', { code: f.code.trim(), result: '' }, null, marks));
+            if (f && !f.emitted && SPECIAL_FIELDS.test(f.code.trim()) && !this.suppressed()) out.push(schema.node('field', { code: f.code.trim(), result: '' }, undefined, marks));
           }
           break;
         }
@@ -325,7 +325,7 @@ export class BodyParser {
   imageNode(img: { src: string; mime: string }, wPt: number | null, hPt: number | null, alt: string, marks: readonly Mark[]): PMNode {
     return schema.node('image', {
       src: img.src, width: wPt, height: hPt, alt, contentType: img.mime, placeholder: !displayableImage(img.mime),
-    }, null, marks.filter((m) => m.type === schema.marks.link));
+    }, undefined, marks.filter((m) => m.type === schema.marks.link));
   }
 
   /** DrawingML / VML pictures and text boxes. */
