@@ -139,6 +139,8 @@ class DocReader {
   noteRefs = new Map<number, { kind: 'footnote' | 'endnote'; id: string }>();
   sectionEnds: number[] = [];
   sections: SectionProps[] = [];
+  /** Per section: which headers and footers it has (sprmSGprfIhdt; Word 6 header stories). */
+  sectionIhdt: number[] = [];
   shapes = new Map<number, { pib: number; txbx?: number }>(); // spid → blip index
   blips: ({ bytes: Uint8Array; mime: string } | null)[] = [];
   spa = new Map<number, { lid: number; w: number; h: number }>(); // cp → anchor
@@ -147,12 +149,12 @@ class DocReader {
   fib = (i: number): [number, number] => [u32(this.main, 154 + 8 * i), u32(this.main, 158 + 8 * i)];
   defaultFont = 'Times New Roman';
 
-  read(bytes: Uint8Array, opts: DocReadOptions): WordDocument {
-    this.cfb = CFB.read(bytes, { type: 'array' } as any);
+  read(bytes: Uint8Array, opts: DocReadOptions, cfb?: CFB.CFB$Container): WordDocument {
+    this.cfb = cfb ?? CFB.read(bytes, { type: 'array' } as any);
     const main = entry(this.cfb, 'WordDocument');
     if (!main) throw new Error('Not a Word document (WordDocument stream missing)');
     this.main = main;
-    if (u16(main, 0) !== 0xa5ec) throw new Error('Unsupported Word file (Word 6/95 or older)');
+    if (u16(main, 0) !== 0xa5ec) throw new Error('Unsupported Word file (Word 2.0 or older)');
     const flags = u16(main, 0x0a);
     let table = entry(this.cfb, flags & 0x0200 ? '1Table' : '0Table');
     if (!table) throw new Error('Table stream missing');
@@ -172,6 +174,12 @@ class DocReader {
     wd.isTemplate = !!(flags & 0x0001);
     const m = this.main;
     this.ccp = { text: i32(m, 76), ftn: i32(m, 80), hdd: i32(m, 84), atn: i32(m, 92), edn: i32(m, 96), txbx: i32(m, 100), hdrTxbx: i32(m, 104) };
+    return this.parse();
+  }
+
+  /** Read the document once the streams and character counts are known. */
+  parse(): WordDocument {
+    const wd = this.wd;
     this.readPieces();
     this.readFkps();
     this.readFonts();
@@ -229,6 +237,9 @@ class DocReader {
     }
     this.text = parts.join('');
   }
+
+  /** The strings of the STTB at FIB pair `i`. */
+  sttbStrings(i: number): string[] { return sttb(this.table, ...this.fib(i)).strings; }
 
   pieceIdx(cp: number): number {
     let lo = 0, hi = this.pieces.length - 1;
@@ -493,10 +504,9 @@ class DocReader {
       const sti = u16(t, o) & 0x0fff;
       const w1 = u16(t, o + 2), w2 = u16(t, o + 4);
       const stk = w1 & 0xf, base = w1 >> 4, cupx = w2 & 0xf, next = w2 >> 4;
-      let q = o + cbBase;
-      const cch = u16(t, q);
-      const name = utf16(t, q + 2, cch);
-      q += 2 + 2 * cch + 2;
+      const nm = this.styleName(t, o + cbBase);
+      const name = nm.name;
+      let q = nm.end;
       if ((q - o) & 1) q++;
       const r: Raw = { istd, sti, stk, base, next, name };
       const upx: [number, number][] = [];
@@ -559,6 +569,12 @@ class DocReader {
     for (const need of ['Hyperlink', 'FootnoteReference', 'FootnoteText', 'EndnoteReference', 'EndnoteText']) {
       if (!st.get(need)) { const d = StyleSheet.defaults().get(need); if (d) st.add(JSON.parse(JSON.stringify(d))); }
     }
+  }
+
+  /** The name of a style (STD xstzName): UTF-16 with a 16-bit length and a terminator. */
+  styleName(t: Uint8Array, q: number): { name: string; end: number } {
+    const cch = u16(t, q);
+    return { name: utf16(t, q + 2, cch), end: q + 2 + 2 * cch + 2 };
   }
 
   paraFromPap(pa: Pap): ParaProps {
@@ -662,11 +678,13 @@ class DocReader {
     for (let i = 0; i < p.cps.length - 1; i++) {
       const fcSepx = u32(this.table, p.data(i) + 2);
       const s: SectionProps = { pageWidth: 12240, pageHeight: 15840, marginTop: 1440, marginBottom: 1440, marginLeft: 1800, marginRight: 1800, header: 720, footer: 720, gutter: 0, orientation: 'portrait', titlePg: false, cols: 1, type: 'nextPage' };
-      if (fcSepx !== 0xffffffff && fcSepx + 2 < this.main.length) {
-        const cb = u16(this.main, fcSepx);
-        eachSprm(this.main, fcSepx + 2, fcSepx + 2 + cb, (op, q) => {
-          const g = this.main;
+      let ihdt = 0;
+      const sx = this.sepx(fcSepx);
+      if (sx) {
+        const g = sx.g;
+        eachSprm(g, sx.s, sx.e, (op, q) => {
           switch (op) {
+            case 0x3014: ihdt = g[q]; break;
             case 0xb01f: s.pageWidth = u16(g, q); break;
             case 0xb020: s.pageHeight = u16(g, q); break;
             case 0xb021: s.marginLeft = u16(g, q); break;
@@ -687,22 +705,30 @@ class DocReader {
       }
       if (s.pgNumStart != null && !(this.pgnRestart(fcSepx))) s.pgNumStart = null;
       this.sections.push(s);
+      this.sectionIhdt.push(ihdt);
       this.sectionEnds.push(p.cps[i + 1]);
     }
   }
 
   pgnRestart(fcSepx: number): boolean {
-    if (fcSepx === 0xffffffff) return false;
+    const sx = this.sepx(fcSepx);
+    if (!sx) return false;
     let r = false;
-    const cb = u16(this.main, fcSepx);
-    eachSprm(this.main, fcSepx + 2, fcSepx + 2 + cb, (op, q) => { if (op === 0x3011) r = !!this.main[q]; });
+    eachSprm(sx.g, sx.s, sx.e, (op, q) => { if (op === 0x3011) r = !!sx.g[q]; });
     return r;
+  }
+
+  /** The grpprl of a section's SEPX (null when the section has none). */
+  sepx(fcSepx: number): { g: Uint8Array; s: number; e: number } | null {
+    if (fcSepx === 0xffffffff || fcSepx + 2 >= this.main.length) return null;
+    const cb = u16(this.main, fcSepx);
+    return { g: this.main, s: fcSepx + 2, e: fcSepx + 2 + cb };
   }
 
   // ---------------------------------------------------------------- bookmarks, notes, shapes
 
   readBookmarks() {
-    const names = sttb(this.table, ...this.fib(21)).strings;
+    const names = this.sttbStrings(21);
     if (!names.length) return;
     const [fcF, lcbF] = this.fib(22), [fcL, lcbL] = this.fib(23);
     const bkf = plc(this.table, fcF, lcbF, 4);
@@ -1133,7 +1159,7 @@ class DocReader {
       }
     }
     for (const k of Object.keys(p) as (keyof typeof p)[]) if (p[k] === undefined || p[k] === '') delete p[k];
-    const assoc = sttb(this.table, ...this.fib(32)).strings;
+    const assoc = this.sttbStrings(32);
     if (assoc[1]) this.wd.attachedTemplate = assoc[1].split(/[\\/]/).pop() || assoc[1];
   }
 
@@ -1180,6 +1206,495 @@ const PRM0_SPRMS: Record<number, number> = {
   0x13: 0xa413, 0x14: 0xa414, 0x16: 0x2416, 0x17: 0x2417, 0x35: 0x0835, 0x36: 0x0836, 0x37: 0x0837, 0x38: 0x0838, 0x39: 0x0839,
   0x3a: 0x083a, 0x3b: 0x083b, 0x3c: 0x083c, 0x3e: 0x2a3e, 0x42: 0x2a42, 0x48: 0x2a48, 0x0a: 0x260a, 0x2c: 0x2a0c, 0x47: 0x2a53 & 0, 0x53: 0x2a53,
 };
+
+// ================================================================== Word 6.0 / Word 95
+
+/**
+ * Operand sizes of the one-byte sprms of Word 6/95 (fixed size, -1: a length byte follows,
+ * -2: a 16-bit length follows, as in sprmTDefTable). Opcodes not listed end the grpprl.
+ */
+const W6_LEN: Record<number, number> = (() => {
+  const t: Record<number, number> = {};
+  const set = (a: number, b: number, v: number) => { for (let i = a; i <= b; i++) t[i] = v; };
+  t[0] = 0; t[2] = 2; t[3] = -1; set(4, 11, 1); t[12] = -1; t[13] = 1; t[14] = 1; t[15] = -1; set(16, 19, 2); t[20] = 4;
+  t[21] = 2; t[22] = 2; t[23] = -1; t[24] = 1; t[25] = 1; set(26, 28, 2); t[29] = 1; set(30, 36, 2); t[37] = 1; set(38, 43, 2);
+  t[44] = 1; set(45, 49, 2); t[50] = 1; t[51] = 1; t[52] = 0; set(53, 67, 1); t[68] = -1; t[69] = 2; t[70] = 4; t[71] = 1;
+  t[72] = 2; t[73] = 3; t[74] = -1; set(75, 79, 1); t[80] = 2; t[81] = -1; t[82] = -1; t[83] = 0; set(84, 92, 1); t[93] = 2;
+  t[94] = 1; t[95] = 3; t[96] = 2; t[97] = 2; t[98] = 1; t[99] = 2; t[100] = 1; t[101] = 2; t[102] = 1; t[103] = -1; t[104] = 1;
+  t[105] = -1; t[106] = -1; t[107] = 2; t[108] = -1; set(109, 112, 2); t[113] = -1; t[115] = -1; t[116] = -1; set(117, 119, 1);
+  t[120] = -1; set(121, 124, 2); set(125, 132, 1); t[133] = -1; t[134] = 1; t[135] = 1; t[136] = 3; t[137] = 3; t[138] = 1;
+  t[139] = 1; t[140] = 2; t[141] = 2; t[142] = 1; t[143] = 1; t[144] = 2; t[145] = 2; t[146] = 1; t[147] = 1; t[148] = 2;
+  t[149] = 2; set(150, 153, 1); set(154, 157, 2); t[158] = 1; t[159] = 1; t[160] = 2; t[161] = 2; t[162] = 1; t[163] = 0;
+  set(164, 171, 2); set(172, 181, -1); t[182] = 2; t[183] = 2; t[184] = 2; t[185] = 1; t[186] = 1; t[187] = 12; t[188] = -1;
+  t[189] = 2; t[190] = -2; t[191] = -1; t[192] = 4; t[193] = 5; t[194] = 4; t[195] = 2; t[196] = 4; t[197] = 2; t[198] = 2;
+  t[199] = 5; t[200] = 4; t[207] = -1;
+  return t;
+})();
+
+/** Word 6 sprms whose operand is the same as that of a Word 97 sprm. */
+const W6_TO_W8: Record<number, number> = {
+  2: 0x4600, 5: 0x2403, 7: 0x2405, 8: 0x2406, 9: 0x2407, 15: 0xc60d, 16: 0x840e, 17: 0x840f, 19: 0x8411, 20: 0x6412,
+  21: 0xa413, 22: 0xa414, 23: 0xc615, 24: 0x2416, 25: 0x2417, 26: 0x8418, 27: 0x8419, 28: 0x841a, 29: 0x261b, 44: 0x242a,
+  47: 0x442d, 51: 0x2431,
+  65: 0x0800, 66: 0x0801, 67: 0x0802, 71: 0x0806, 75: 0x080a, 80: 0x4a30, 83: 0x2a33, 85: 0x0835, 86: 0x0836, 87: 0x0837,
+  88: 0x0838, 89: 0x0839, 90: 0x083a, 91: 0x083b, 92: 0x083c, 93: 0x4a4f, 94: 0x2a3e, 96: 0x8840, 97: 0x4a41, 98: 0x2a42,
+  99: 0x4a43, 101: 0x4845, 104: 0x2a48, 107: 0x484b, 117: 0x0855, 118: 0x0856,
+  131: 0x3000, 136: 0xf203, 137: 0xf204, 138: 0x3005, 142: 0x3009, 143: 0x300a, 144: 0x500b, 145: 0x900c, 147: 0x300e,
+  150: 0x3011, 151: 0x3012, 152: 0x3013, 153: 0x3014, 154: 0x5015, 155: 0x9016, 156: 0xb017, 157: 0xb018, 158: 0x3019,
+  159: 0x301a, 160: 0x501b, 161: 0x501c, 162: 0x301d, 164: 0xb01f, 165: 0xb020, 166: 0xb021, 167: 0xb022, 168: 0x9023,
+  169: 0x9024, 170: 0xb025, 171: 0x5026,
+  182: 0x5400, 183: 0x9601, 184: 0x9602, 185: 0x3403, 186: 0x3404, 189: 0x9407, 191: 0xd609,
+};
+
+/** Iterate the one-byte sprms of a Word 6 grpprl: (opcode, operand offset, operand length). */
+function eachSprm6(g: Uint8Array, start: number, end: number, fn: (op: number, p: number, len: number) => void) {
+  let p = start;
+  while (p < end) {
+    const op = g[p++];
+    let len = W6_LEN[op];
+    if (len === undefined) return;
+    if (len === -1) {
+      if (op === 23 && g[p] === 255) { const del = g[p + 1]; const add = g[p + 2 + del * 4]; len = 1 + 1 + del * 4 + 1 + add * 3; }
+      else len = g[p] + 1;
+    } else if (len === -2) len = u16(g, p) + 1;
+    if (p + len > end) len = Math.max(0, end - p);
+    fn(op, p, len);
+    p += len;
+  }
+}
+
+/** A Word 6 border (BRC, 16 bits) as a Word 97 BRC80 (32 bits). */
+function brc6to8(v: number): number[] {
+  if (!v) return [0, 0, 0, 0];
+  const w = v & 7, type = (v >> 3) & 3, shadow = (v >> 5) & 1, ico = (v >> 6) & 0x1f, space = (v >> 11) & 0x1f;
+  const brcType = w === 6 ? 6 : w === 7 ? 7 : type;
+  return [w > 0 && w < 6 ? w * 6 : 6, brcType, ico, space | (shadow << 5)];
+}
+
+/** Rewrite a Word 6 grpprl with the equivalent Word 97 sprms (those the reader applies). */
+function convertGrpprl6(g: Uint8Array, start: number, end: number): Uint8Array {
+  const out: number[] = [];
+  const op8 = (op: number) => out.push(op & 0xff, op >> 8);
+  eachSprm6(g, start, end, (op, p, len) => {
+    const mapped = W6_TO_W8[op];
+    if (mapped !== undefined) { op8(mapped); for (let i = 0; i < len; i++) out.push(g[p + i]); return; }
+    switch (op) {
+      case 68: if (g[p] >= 4) { op8(0x6a03); out.push(g[p + 1], g[p + 2], g[p + 3], g[p + 4]); } break; // sprmCPicLocation
+      case 74: if (g[p] >= 3) { op8(0x6a09); out.push(g[p + 1], g[p + 2], g[p + 3], 0); } break; // sprmCSymbol: ftc, 8-bit char
+      case 187: { // sprmTTableBorders: 6 BRCs
+        op8(0xd605); out.push(24);
+        for (let k = 0; k < 6; k++) out.push(...brc6to8(u16(g, p + 2 * k)));
+        break;
+      }
+      case 190: { // sprmTDefTable: itcMac, rgdxaCenter, rgtc (10-byte TCs → 20-byte TC80s)
+        const n = g[p + 2];
+        const body: number[] = [n];
+        for (let i = 0; i <= n; i++) body.push(g[p + 3 + 2 * i], g[p + 4 + 2 * i]);
+        const tc0 = p + 3 + 2 * (n + 1);
+        for (let i = 0; i < n; i++) {
+          const o = tc0 + 10 * i;
+          const inside = o + 10 <= p + len;
+          const rgf = inside ? u16(g, o) & 3 : 0;
+          body.push(rgf & 0xff, 0, 0, 0);
+          for (let k = 0; k < 4; k++) body.push(...brc6to8(inside ? u16(g, o + 2 + 2 * k) : 0));
+        }
+        const cb = body.length + 1;
+        op8(0xd608); out.push(cb & 0xff, cb >> 8, ...body);
+        break;
+      }
+    }
+  });
+  return Uint8Array.from(out);
+}
+
+/** Windows character set (FFN chs) → text decoder label for 8-bit text. */
+const CHARSET_ENCODING: Record<number, string> = {
+  0: 'windows-1252', 1: 'windows-1252', 77: 'macintosh', 161: 'windows-1253', 162: 'windows-1254', 163: 'windows-1258',
+  177: 'windows-1255', 178: 'windows-1256', 186: 'windows-1257', 204: 'windows-1251', 222: 'windows-874', 238: 'windows-1250',
+};
+const highHalf = new Map<string, string>();
+/** Characters 0x80–0xFF of an 8-bit code page. */
+function codePageHigh(enc: string): string {
+  let s = highHalf.get(enc);
+  if (s === undefined) {
+    const bytes = new Uint8Array(128);
+    for (let i = 0; i < 128; i++) bytes[i] = 0x80 + i;
+    s = decodeText(bytes, enc);
+    if (s.length !== 128) s = decodeText(bytes, 'windows-1252');
+    highHalf.set(enc, s);
+  }
+  return s;
+}
+
+interface Chp6 extends Chp { ftc6?: number; fontFromStyle?: string }
+interface Pap6 extends Pap { anld?: Uint8Array; nLvlAnm?: number }
+
+/**
+ * Word for Windows 6.0 and Word 95 (FIB nFib 101–105, "0xA5DC"). The file layout is that of
+ * Word 97 with these differences: one stream (no table stream), 8-bit text in the code page
+ * of each run's font, one-byte sprms (rewritten here as Word 97 sprms), 16-bit FKP page
+ * numbers, 8-bit style and font names, header stories listed only for the headers that exist,
+ * and paragraph numbering in each paragraph (ANLD) instead of list tables.
+ */
+class Word6Reader extends DocReader {
+  fontCs: number[] = [];
+  private outlineId: string | null = null;
+  private simpleLists = new Map<string, string>(); // ANLD → abstract numbering id
+  private lastSimple: { key: string; numId: string } | null = null;
+  private inPara = false;
+  private nextNum = 1;
+
+  fib = (i: number): [number, number] => {
+    if (i > 48) return [0, 0];
+    const o = i < 38 ? 0x58 + 8 * i : 0x192 + 8 * (i - 38);
+    return [u32(this.main, o), u32(this.main, o + 4)];
+  };
+
+  read(bytes: Uint8Array, opts: DocReadOptions, cfb?: CFB.CFB$Container): WordDocument {
+    void opts;
+    this.cfb = cfb ?? CFB.read(bytes, { type: 'array' } as any);
+    const main = entry(this.cfb, 'WordDocument');
+    if (!main || u16(main, 0) !== 0xa5dc) throw new Error('Not a Word 6/95 document');
+    const flags = u16(main, 0x0a);
+    if (flags & 0x0100) throw new Error('Encrypted Word 6/95 documents are not supported');
+    this.main = main;
+    this.table = main;
+    this.data = main; // pictures are in the main stream
+    const wd = this.wd;
+    wd.sourceFormat = flags & 0x0001 ? 'dot' : 'doc';
+    wd.isTemplate = !!(flags & 0x0001);
+    const m = main;
+    // ccpMcr (macro text) comes between the headers and the annotations
+    this.ccp = { text: i32(m, 0x34), ftn: i32(m, 0x38), hdd: i32(m, 0x3c), atn: i32(m, 0x40) + i32(m, 0x44), edn: i32(m, 0x48), txbx: i32(m, 0x4c), hdrTxbx: i32(m, 0x50) };
+    return this.parse();
+  }
+
+  readPieces() {
+    const [fc, lcb] = this.fib(33);
+    const t = this.main;
+    let p = fc;
+    const end = lcb ? fc + lcb : fc;
+    while (p < end) {
+      const clxt = t[p];
+      if (clxt === 1) { const cb = u16(t, p + 1); this.prcs.push(t.subarray(p + 3, p + 3 + cb)); p += 3 + cb; continue; }
+      if (clxt !== 2) break;
+      const len = u32(t, p + 1);
+      const pl = plc(t, p + 5, len, 8);
+      for (let i = 0; i < pl.cps.length - 1; i++) {
+        const d = pl.data(i);
+        this.pieces.push({ cpStart: pl.cps[i], cpEnd: pl.cps[i + 1], fc: u32(t, d + 2), compressed: true, prm: u16(t, d + 6) });
+      }
+      break;
+    }
+    if (!this.pieces.length) {
+      const fcMin = u32(t, 0x18), fcMac = u32(t, 0x1c);
+      this.pieces.push({ cpStart: 0, cpEnd: fcMac - fcMin, fc: fcMin, compressed: true, prm: 0 });
+    }
+    // bytes are kept as they are: char() decodes them with the code page of the run's font
+    const parts: string[] = [];
+    for (const pc of this.pieces) {
+      const b = t.subarray(pc.fc, Math.min(t.length, pc.fc + (pc.cpEnd - pc.cpStart)));
+      for (let i = 0; i < b.length; i += 8192) parts.push(String.fromCharCode(...b.subarray(i, i + 8192)));
+    }
+    this.text = parts.join('');
+  }
+
+  readFkps() {
+    const m = this.main;
+    const pages = (idx: number, first: number, count: number) => {
+      const [fc, lcb] = this.fib(idx);
+      const out: number[] = [];
+      if (lcb >= 4) {
+        const n = Math.floor((lcb - 4) / 6);
+        for (let i = 0; i < n; i++) out.push(u16(m, fc + 4 * (n + 1) + 2 * i));
+      }
+      // an incomplete bin table continues with consecutive pages
+      let last = out.length ? out[out.length - 1] : first - 1;
+      while (out.length < count && count < 0x10000) out.push(++last);
+      return out;
+    };
+    for (const pn of pages(12, u16(m, 0x18a), u16(m, 0x18e))) {
+      const base = pn * 512;
+      if (base + 512 > m.length) continue;
+      const crun = m[base + 511];
+      for (let i = 0; i < crun; i++) {
+        const b = m[base + 4 * (crun + 1) + i];
+        const run: Run = { fcStart: u32(m, base + 4 * i), fcEnd: u32(m, base + 4 * (i + 1)), g: null, off: 0, len: 0 };
+        if (b) { const o = base + b * 2; run.g = m; run.off = o + 1; run.len = m[o]; }
+        this.chpx.push(run);
+      }
+    }
+    for (const pn of pages(13, u16(m, 0x18c), u16(m, 0x190))) {
+      const base = pn * 512;
+      if (base + 512 > m.length) continue;
+      const cpara = m[base + 511];
+      for (let i = 0; i < cpara; i++) {
+        const b = m[base + 4 * (cpara + 1) + 7 * i];
+        const run: Run = { fcStart: u32(m, base + 4 * i), fcEnd: u32(m, base + 4 * (i + 1)), g: null, off: 0, len: 0, istd: 0 };
+        if (b) {
+          const o = base + b * 2;
+          const cw = m[o];
+          if (cw) { run.istd = u16(m, o + 1); run.g = m; run.off = o + 3; run.len = Math.max(0, 2 * cw - 2); }
+        }
+        this.papx.push(run);
+      }
+    }
+    this.chpx.sort((a, b) => a.fcStart - b.fcStart);
+    this.papx.sort((a, b) => a.fcStart - b.fcStart);
+  }
+
+  readFonts() {
+    const [fc, lcb] = this.fib(15);
+    const t = this.main;
+    if (lcb < 2) return;
+    const end = Math.min(t.length, fc + Math.min(lcb, u16(t, fc) || lcb));
+    let p = fc + 2;
+    while (p < end) {
+      const cb = t[p] + 1;
+      // FFN: cbFfnM1, flags, wWeight, chs, ixchSzAlt, szFfn (8-bit)
+      let q = p + 6;
+      while (q < p + cb && t[q]) q++;
+      const cs = t[p + 4];
+      this.fonts.push(decodeText(t.subarray(p + 6, q), CHARSET_ENCODING[cs] || 'windows-1252'));
+      this.fontCs.push(cs);
+      p += cb;
+    }
+  }
+
+  sttbStrings(i: number): string[] {
+    // Word 6 STTB: total size (16 bits), then strings with an 8-bit length
+    const [fc, lcb] = this.fib(i);
+    const t = this.main;
+    const out: string[] = [];
+    if (lcb < 2) return out;
+    const end = Math.min(t.length, fc + lcb);
+    let p = fc + 2;
+    while (p < end) { const cch = t[p]; out.push(decodeText(t.subarray(p + 1, p + 1 + cch), 'windows-1252')); p += 1 + cch; }
+    return out;
+  }
+
+  styleName(t: Uint8Array, q: number): { name: string; end: number } {
+    const cch = t[q];
+    return { name: decodeText(t.subarray(q + 1, q + 1 + cch), 'windows-1252'), end: q + 1 + cch + 1 };
+  }
+
+  readLists() { /* Word 6 numbering is per paragraph (ANLD) */ }
+  readShapes() { /* Word 6 drawing objects are not read */ }
+  readTextboxes() { /* (no text boxes in Word 6 files) */ }
+
+  sepx(fcSepx: number): { g: Uint8Array; s: number; e: number } | null {
+    const r = super.sepx(fcSepx);
+    if (!r) return null;
+    const g = convertGrpprl6(r.g, r.s, r.e);
+    return { g, s: 0, e: g.length };
+  }
+
+  applyChp(r: Chp, g: Uint8Array, start: number, end: number, base: RunProps) {
+    const c = r as Chp6;
+    eachSprm6(g, start, end, (op, p) => { if (op === 93) c.ftc6 = u16(g, p); else if (op === 83 || op === 82) delete c.ftc6; });
+    const w8 = convertGrpprl6(g, start, end);
+    super.applyChp(r, w8, 0, w8.length, base);
+    if (base.font) c.fontFromStyle = base.font;
+  }
+
+  applyPap(a: Pap, g: Uint8Array, start: number, end: number, tap?: Tap) {
+    const a6 = a as Pap6;
+    eachSprm6(g, start, end, (op, p, len) => {
+      if (op === 12 && len > 1) a6.anld = g.slice(p + 1, p + len);
+      else if (op === 13) a6.nLvlAnm = g[p];
+    });
+    const w8 = convertGrpprl6(g, start, end);
+    super.applyPap(a, w8, 0, w8.length, tap);
+  }
+
+  applyPrm(prm: number, fn: (g: Uint8Array, s: number, e: number) => void) {
+    if (!prm) return;
+    if (prm & 1) { const g = this.prcs[prm >> 1]; if (g) fn(g, 0, g.length); return; }
+    // Word 6 PRM: the sprm opcode itself (7 bits) and a one-byte operand
+    const sprm = (prm >> 1) & 0x7f;
+    if (sprm) fn(Uint8Array.of(sprm, prm >> 8, 0), 0, W6_LEN[sprm] === 2 ? 3 : 2);
+  }
+
+  char(ch: number, chp: Chp): string | null {
+    if (ch < 0x20) return super.char(ch, chp);
+    const c = chp as Chp6;
+    let cs: number | undefined;
+    if (c.ftc6 !== undefined) cs = this.fontCs[c.ftc6];
+    else {
+      const name = c.font ?? c.fontFromStyle ?? this.defaultFont;
+      const i = this.fonts.indexOf(name);
+      cs = i >= 0 ? this.fontCs[i] : 0;
+    }
+    // text in a symbol font: the private-use code points Word 97 uses for it
+    if (cs === 2) return String.fromCharCode(0xf000 + ch);
+    if (ch < 0x80) return String.fromCharCode(ch);
+    return codePageHigh(CHARSET_ENCODING[cs ?? 0] || 'windows-1252')[ch - 0x80];
+  }
+
+  readHeaders() {
+    const [fc, lcb] = this.fib(11);
+    if (!lcb) return;
+    const t = this.main;
+    const cps: number[] = [];
+    for (let i = 0; i < lcb / 4; i++) cps.push(u32(t, fc + 4 * i));
+    const base = this.ccp.text + this.ccp.ftn;
+    // the footnote and endnote separators come first (DOP grpfIhdt), then the headers and
+    // footers of each section that has them (sprmSGprfIhdt), in this order
+    const [dfc, dlcb] = this.fib(31);
+    let k = 0;
+    if (dlcb > 1) for (let b = 0; b < 8; b++) if (t[dfc + 1] & (1 << b)) k++;
+    const kinds: [HeaderKind, 'headers' | 'footers'][] = [['even', 'headers'], ['default', 'headers'], ['even', 'footers'], ['default', 'footers'], ['first', 'headers'], ['first', 'footers']];
+    for (let s = 0; s < this.sections.length; s++) {
+      const flags = this.sectionIhdt[s] ?? 0;
+      for (let j = 0; j < 6; j++) {
+        if (!(flags & (1 << j))) continue;
+        if (k + 1 >= cps.length) return;
+        const a = cps[k], z = cps[k + 1];
+        k++;
+        if (z <= a) continue;
+        this.b = new DocBuilder();
+        this.story(base + a, base + z, 'header');
+        const doc = this.b.finish();
+        let content = doc;
+        if (doc.childCount > 1 && doc.lastChild!.type.name === 'paragraph' && doc.lastChild!.childCount === 0) content = doc.copy(doc.content.cut(0, doc.content.size - doc.lastChild!.nodeSize));
+        const [kind, where] = kinds[j];
+        if (content.textContent.trim() || content.childCount > 1 || (content.firstChild && content.firstChild.childCount)) this.wd[where][kind] = content;
+      }
+    }
+  }
+
+  picture(fc: number): { src: string; contentType: string; placeholder: boolean; w: number | null; h: number | null } | null {
+    const d = this.main;
+    if (fc + 0x44 > d.length) return null;
+    const lcb = i32(d, fc);
+    const cbHeader = u16(d, fc + 4);
+    const mm = i16(d, fc + 6);
+    const dxaGoal = i16(d, fc + 0x1c), dyaGoal = i16(d, fc + 0x1e);
+    const mx = u16(d, fc + 0x20) || 1000, my = u16(d, fc + 0x22) || 1000;
+    const crop = [i16(d, fc + 0x24), i16(d, fc + 0x26), i16(d, fc + 0x28), i16(d, fc + 0x2a)];
+    const w = ((dxaGoal - crop[0] - crop[2]) * mx) / 1000 / 20;
+    const h = ((dyaGoal - crop[1] - crop[3]) * my) / 1000 / 20;
+    let q = fc + cbHeader;
+    if (mm === 0x66) q += 1 + d[q];
+    const raw = d.subarray(q, Math.min(d.length, fc + lcb));
+    let bytes: Uint8Array | null = null;
+    let mime = '';
+    if (raw.length > 54 && raw[0] === 0x42 && raw[1] === 0x4d) { bytes = raw; mime = 'image/bmp'; }
+    else if (raw.length > 40 && u32(raw, 0) === 40) { bytes = dibToBmp(raw); mime = 'image/bmp'; }
+    else if (raw.length > 18 && (u16(raw, 0) === 1 || u16(raw, 0) === 2) && u16(raw, 2) === 9) {
+      // a Windows metafile without its placeable header: add one (bounds from SetWindowExt)
+      let ext: [number, number] | null = null;
+      for (let r = 18; r + 6 <= raw.length;) {
+        const size = u32(raw, r) * 2, func = u16(raw, r + 4);
+        if (func === 0x020c && r + 10 <= raw.length) { ext = [Math.abs(i16(raw, r + 8)), Math.abs(i16(raw, r + 6))]; break; }
+        if (size < 6 || func === 0) break;
+        r += size;
+      }
+      const bw = ext ? ext[0] : Math.max(1, dxaGoal), bh = ext ? ext[1] : Math.max(1, dyaGoal);
+      const inch = ext && dxaGoal > 0 ? Math.max(1, Math.round((bw * 1440) / dxaGoal)) : 1440;
+      const ph = new Uint8Array(22);
+      const dv = new DataView(ph.buffer);
+      dv.setUint32(0, 0x9ac6cdd7, true);
+      dv.setInt16(10, Math.min(32767, bw), true); dv.setInt16(12, Math.min(32767, bh), true);
+      dv.setUint16(14, Math.min(65535, inch), true);
+      let x = 0; for (let i = 0; i < 10; i++) x ^= dv.getUint16(i * 2, true);
+      dv.setUint16(20, x, true);
+      bytes = new Uint8Array(22 + raw.length); bytes.set(ph); bytes.set(raw, 22);
+      mime = 'image/x-wmf';
+    }
+    if (!bytes) return { src: '', contentType: '', placeholder: true, w: w || null, h: h || null };
+    const ia = imageAttrs(bytes, mime);
+    return { ...ia, w: w > 0 ? w : null, h: h > 0 ? h : null };
+  }
+
+  // ---- numbering (ANLD)
+
+  paraAttrs(pap: Pap, styleId: string | null): Partial<ParaAttrs> {
+    this.inPara = true;
+    try {
+      const a = super.paraAttrs(pap, styleId);
+      const p6 = pap as Pap6;
+      if (!(p6.anld && (p6.nLvlAnm === 10 || p6.nLvlAnm === 11))) this.lastSimple = null;
+      return a;
+    } finally { this.inPara = false; }
+  }
+
+  paraFromPap(pa: Pap): ParaProps {
+    const o = super.paraFromPap(pa);
+    const p6 = pa as Pap6;
+    const lvlAnm = p6.nLvlAnm;
+    if (lvlAnm === undefined) return o;
+    if (lvlAnm === 0 || lvlAnm > 11) { if (this.inPara) { o.numId = '0'; o.ilvl = 0; } return o; }
+    if (!p6.anld) return o;
+    const num = this.wd.numbering;
+    if (lvlAnm <= 9) {
+      // outline numbering (headings): one list for the whole document
+      if (!this.outlineId) {
+        this.outlineId = 'w6outline';
+        num.abstracts.set(this.outlineId, { id: this.outlineId, levels: Array.from({ length: 9 }, (_, i) => ({ ilvl: i, start: 1, numFmt: 'none', lvlText: '' })), multiLevelType: 'multilevel' });
+        num.nums.set(this.outlineId, { id: this.outlineId, abstractId: this.outlineId, startOverrides: {} });
+      }
+      const abs = num.abstracts.get(this.outlineId)!;
+      if (abs.levels[lvlAnm - 1].numFmt === 'none' && abs.levels[lvlAnm - 1].lvlText === '') abs.levels[lvlAnm - 1] = this.anldLevel(p6.anld, lvlAnm - 1, pa);
+      o.numId = this.outlineId; o.ilvl = lvlAnm - 1;
+      return o;
+    }
+    // a numbered or bulleted paragraph: one definition per ANLD; a list starts again after an interruption
+    const key = Array.from(p6.anld.subarray(0, 52)).join(',');
+    let absId = this.simpleLists.get(key);
+    if (!absId) {
+      absId = `w6list${this.simpleLists.size + 1}`;
+      num.abstracts.set(absId, { id: absId, levels: [this.anldLevel(p6.anld, 0, pa)], multiLevelType: 'singleLevel' });
+      this.simpleLists.set(key, absId);
+    }
+    if (!this.inPara) {
+      const id = absId + 's';
+      if (!num.nums.has(id)) num.nums.set(id, { id, abstractId: absId, startOverrides: {} });
+      o.numId = id; o.ilvl = 0;
+      return o;
+    }
+    if (!this.lastSimple || this.lastSimple.key !== key) {
+      const id = `w6n${this.nextNum++}`;
+      num.nums.set(id, { id, abstractId: absId, startOverrides: {} });
+      this.lastSimple = { key, numId: id };
+    }
+    o.numId = this.lastSimple.numId; o.ilvl = 0;
+    return o;
+  }
+
+  /** A list level from a Word 6 ANLD (number format, text before and after, start, font). */
+  private anldLevel(an: Uint8Array, ilvl: number, pa: Pap): NumLevel {
+    const nfc = an[0];
+    const before = an[1], after = an[2];
+    const f = an[3];
+    const ftc = an.length > 7 ? u16(an, 6) : 0;
+    const start = an.length > 11 ? u16(an, 10) : 1;
+    const dxaIndent = an.length > 13 ? i16(an, 12) : 0;
+    const chars = an.subarray(20, 52);
+    const cs = this.fontCs[ftc] ?? 0;
+    const font = this.fonts[ftc];
+    const dec = (b: Uint8Array) => Array.from(b, (x) => (cs === 2 ? String.fromCharCode(0xf000 + x) : x < 0x80 ? String.fromCharCode(x) : codePageHigh(CHARSET_ENCODING[cs] || 'windows-1252')[x - 0x80])).join('');
+    const bullet = nfc === 23;
+    let lvlText: string;
+    if (bullet) lvlText = dec(chars.subarray(0, Math.max(1, before || after || 1)).subarray(0, 1)) || '•';
+    else {
+      const pre = dec(chars.subarray(0, before));
+      const post = dec(chars.subarray(before, Math.max(before, after)));
+      const num = f & 0x04 && ilvl > 0 ? Array.from({ length: ilvl + 1 }, (_, i) => `%${i + 1}`).join('.') : `%${ilvl + 1}`;
+      lvlText = pre + num + post;
+    }
+    const lvl: NumLevel = {
+      ilvl, start: start || 1, numFmt: bullet ? 'bullet' : nfcToNumFmt(nfc), lvlText, jc: ['left', 'center', 'right'][f & 3] || 'left',
+      indLeft: pa.indLeft ?? (dxaIndent || 360) * (ilvl + 1), hanging: f & 0x08 ? (pa.indFirst != null ? -pa.indFirst : dxaIndent || 360) : 0, suff: 'tab',
+    };
+    const rPr: RunProps = {};
+    if (bullet && font) rPr.font = font;
+    if (f & 0x10 && an[4] & 0x08) rPr.bold = true;
+    if (f & 0x20 && an[4] & 0x10) rPr.italic = true;
+    if (Object.keys(rPr).length) lvl.rPr = rPr;
+    return lvl;
+  }
+}
 
 function cleanRun(c: Chp): RunProps {
   const o: RunProps = {};
@@ -1304,7 +1819,10 @@ export function isOle(bytes: Uint8Array): boolean {
 }
 
 export function readDoc(bytes: Uint8Array, opts: DocReadOptions = {}): WordDocument {
-  return new DocReader().read(bytes, opts);
+  const cfb = CFB.read(bytes, { type: 'array' } as any);
+  const main = entry(cfb, 'WordDocument');
+  if (main && main.length > 0x300 && u16(main, 0) === 0xa5dc) return new Word6Reader().read(bytes, opts, cfb);
+  return new DocReader().read(bytes, opts, cfb);
 }
 
 /**

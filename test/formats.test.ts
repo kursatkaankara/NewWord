@@ -452,6 +452,52 @@ describe('Word 97-2003 (.doc)', () => {
   });
 });
 
+describe('Word 6.0 / Word 95 (.doc)', () => {
+  const doc = (name: string) => readDoc(readFileSync(FX + name));
+  it('reads text, character formatting and the document kind', () => {
+    const wd = doc('poi/Word95.doc');
+    expect(wd.sourceFormat).toBe('doc');
+    expect(dump(wd)).toEqual([
+      'The quick brown fox jumps over the lazy dog', '',
+      'Paragraph 2', '',
+      'Paragraph 3. Has some RED text and some {B:BLUE BOLD} text in it.', '',
+      'Last (4th) paragraph.',
+    ]);
+    const colors: Record<string, string> = {};
+    wd.doc.descendants((n) => { const c = n.isText && n.marks.find((m) => m.type.name === 'color'); if (c) colors[n.text!] = c.attrs.val; });
+    expect(colors).toEqual({ RED: 'FF0000', 'BLUE BOLD': '0000FF' });
+    expect(doc('poi/Word6.doc').doc.textContent).toBe('The quick brown fox jumps over the lazy dog');
+  });
+  it('decodes 8-bit text with the code page of its font and reads tables', () => {
+    const wd = doc('poi/word95err.doc');
+    const lines = dump(wd);
+    expect(lines[0]).toBe('[^center] {B:Компания Аскат М}');
+    expect(lines).toContain('TABLE');
+    expect(lines).toContain('  |1|2| {B:Тип бутылки}');
+    expect(lines).toContain('  |2|0| {BI:Алиготе}{I:, белое п/с}');
+    expect(wd.section.marginTop).toBe(567);
+  });
+  it('reads sections, page setup, paragraph formatting and header/footer stories', () => {
+    const s = doc('poi/Word6_sections.doc');
+    const breaks: any[] = [];
+    s.doc.forEach((p) => { if (p.attrs.sectPr) breaks.push(p.attrs.sectPr); });
+    expect(breaks.length).toBe(2);
+    expect([s.section.pageWidth, s.section.pageHeight]).toEqual([11906, 16838]);
+    const wd = doc('poi/Word6_sections2.doc');
+    const lines = dump(wd);
+    expect(lines).toContain('[^center] {B:STATEMENT  OF  INSOLVENCY  PRACTICE  10  (SCOTLAND)}');
+    expect(lines.some((l) => l.startsWith('[^justify] 2\tThis statement applies to Scotland only.'))).toBe(true);
+    let field = '';
+    wd.footers.default?.descendants((n) => { if (n.type.name === 'field') field = n.attrs.code; });
+    expect(field).toMatch(/^FILENAME/);
+  });
+  it('opens through format detection like any .doc', () => {
+    const bytes = readFileSync(FX + 'poi/Word95.doc');
+    expect(detectFormat(bytes, 'x.doc')).toBe('doc');
+    expect(loadDocument(bytes, 'x.doc').doc.textContent).toContain('Last (4th) paragraph.');
+  });
+});
+
 describe('encrypted OOXML', () => {
   const open = (name: string, pw: string) => {
     const cfb = CFB.read(readFileSync(FX + name), { type: 'buffer' });
