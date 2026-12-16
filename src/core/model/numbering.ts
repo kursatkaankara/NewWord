@@ -128,6 +128,8 @@ export class Numbering {
  */
 export class ListCounter {
   private counters = new Map<string, number[]>();
+  /** Counter value of the level of the last paragraph passed to next(). */
+  lastValue = 0;
   constructor(private numbering: Numbering) {}
 
   next(numId: string, ilvl: number): string | null {
@@ -145,6 +147,7 @@ export class ListCounter {
       this.counters.set(key, c);
     }
     c[ilvl] = (c[ilvl] ?? 0) + 1;
+    this.lastValue = c[ilvl];
     for (let i = ilvl + 1; i < 9; i++) c[i] = startOf(i) - 1;
     const lvl = abs.levels.find((x) => x.ilvl === ilvl);
     if (!lvl) return '•';
