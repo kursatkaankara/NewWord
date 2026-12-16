@@ -10,6 +10,10 @@ import { DocBuilder, schema } from '../src/core/formats/builder';
 import { readOdt, writeOdt } from '../src/core/formats/odt';
 import { unzipSync } from 'fflate';
 import { ListCounter } from '../src/core/model/numbering';
+import { readDoc, writeDoc } from '../src/core/formats/doc';
+import { decryptOoxml, PasswordRequiredError } from '../src/core/formats/crypto';
+import { writeDocx } from '../src/core/formats/docx/writer';
+import * as CFB from 'cfb';
 import { WordDocument } from '../src/core/model/document';
 import { dump } from './helpers/dump';
 
@@ -373,5 +377,90 @@ describe('OpenDocument', () => {
     const got = back.vba!.modules.find((x) => x.name === 'Module1')!;
     const body = (c: string) => c.split('\n').filter((l) => !/^Attribute /.test(l)).join('\n').trim();
     expect(body(got.code)).toBe(body(orig.code));
+  });
+});
+
+describe('Word 97-2003 (.doc)', () => {
+  const doc = (name: string, password?: string) => readDoc(readFileSync(FX + name), { password });
+  it('reads a .doc written by LibreOffice', () => {
+    const wd = doc('sample.doc');
+    checkSample(wd);
+    expect(dump(wd)).toContain('[@ListBullet] Birinci madde');
+    expect(wd.styles.get('Heading1')?.rPr.bold).toBe(true);
+  });
+  it('reads headers, footers, Unicode text and page breaks written by Word', () => {
+    const wd = doc('poi/HeaderFooterUnicode.doc');
+    expect(wd.headers.default?.textContent).toBe('This is a simple header, with a € euro symbol in it.');
+    expect(wd.footers.default?.textContent).toBe('The footer, with Molière, has Unicode in it.');
+    const lines = dump(wd);
+    expect(lines).toContain('\tEUR - €');
+    expect(lines).toContain('[@Heading1] \tMolière');
+    expect(lines.some((l) => l.includes('<PB>'))).toBe(true);
+    expect(wd.props.creator).toBe('Nick Burch');
+  });
+  it('reads lists with levels, bullets and numbers', () => {
+    const wd = doc('poi/Lists.doc');
+    const counter = new ListCounter(wd.numbering);
+    const marks: string[] = [];
+    wd.doc.forEach((p) => { if (p.attrs.numId) marks.push(`${counter.next(p.attrs.numId, p.attrs.ilvl ?? 0)}|${p.textContent}`); });
+    expect(marks).toContain('1.|Ordered list 1');
+    expect(marks).toContain('3.|OL 3');
+    expect(marks).toContain('2.2.|OL 2.2');
+    expect(marks).toContain('2.2.1.|OL 2.2.1');
+    expect(wd.numbering.level('1', 0)?.numFmt).toBe('bullet');
+    expect(wd.numbering.level('5', 2)?.lvlText).toBe('%1.%2.%3.');
+  });
+  it('reads fonts, sizes, colours and document properties', () => {
+    const wd = doc('poi/SampleDoc.doc');
+    let blue = '';
+    wd.doc.descendants((n) => { if (n.isText && n.marks.some((m) => m.type.name === 'font' && m.attrs.val === 'Arial Black') && n.marks.some((m) => m.type.name === 'size' && m.attrs.val === 16)) blue += n.text; });
+    expect(blue).toContain('It’s also in blue');
+    expect(wd.props).toMatchObject({ title: 'Test Document', subject: 'This is a sample document', keywords: 'Testing Sample' });
+    expect(wd.section.pageWidth).toBe(11907);
+  });
+  it('reads tables and pictures', () => {
+    const t = doc('poi/simple-table.doc');
+    const lines = dump(t);
+    expect(lines).toContain('TABLE');
+    expect(lines).toContain('  |1|2| Cell 2,3');
+    expect(lines[lines.length - 1]).toBe('This text is below the table.');
+    const im = doc('poi/two_images.doc');
+    const types: string[] = [];
+    im.doc.descendants((n) => { if (n.type.name === 'image') types.push(n.attrs.contentType); });
+    expect(types).toEqual(['image/jpeg', 'image/png']);
+  });
+  it('reads the VBA project of a .doc and keeps it when saved as .docm', () => {
+    const wd = doc('poi/SimpleMacro.doc');
+    expect(wd.vba?.modules.map((m) => m.name).sort()).toEqual(['Module1', 'ThisDocument']);
+    expect(wd.vba?.raw).toBeTruthy();
+    const back = readDocx(writeDocx(wd, 'docm'));
+    expect(back.vba?.modules.find((m) => m.name === 'Module1')?.code).toBe(wd.vba!.modules.find((m) => m.name === 'Module1')!.code);
+  });
+  it('opens RC4-encrypted .doc files with the password', () => {
+    expect(() => doc('encrypted-rc4.doc')).toThrow(PasswordRequiredError);
+    try { doc('encrypted-rc4.doc', 'yanlış'); throw new Error('no error'); } catch (e: any) { expect(e).toBeInstanceOf(PasswordRequiredError); expect(e.wrongPassword).toBe(true); }
+    checkSample(doc('encrypted-rc4.doc', 'gizli'));
+  });
+  it('saves .doc as RTF content that reads back', () => {
+    const wd = readDocx(readFileSync(FX + 'sample.docx'));
+    const bytes = writeDoc(wd);
+    expect(new TextDecoder().decode(bytes.slice(0, 5))).toBe('{\\rtf');
+    checkSample(readRtf(bytes));
+  });
+});
+
+describe('encrypted OOXML', () => {
+  const open = (name: string, pw: string) => {
+    const cfb = CFB.read(readFileSync(FX + name), { type: 'buffer' });
+    const get = (n: string) => new Uint8Array(CFB.find(cfb, n)!.content as any);
+    return decryptOoxml(get('EncryptionInfo'), get('EncryptedPackage'), pw);
+  };
+  it('decrypts ECMA-376 standard encryption (AES-128)', () => {
+    checkSample(readDocx(open('encrypted-standard.docx', 'gizli')));
+    expect(() => open('encrypted-standard.docx', 'yanlış')).toThrow(PasswordRequiredError);
+  });
+  it('decrypts agile encryption (AES-256, SHA-512)', () => {
+    checkSample(readDocx(open('encrypted-agile.docx', 'gizli')));
+    expect(() => open('encrypted-agile.docx', 'yanlış')).toThrow(PasswordRequiredError);
   });
 });

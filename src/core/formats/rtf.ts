@@ -1347,7 +1347,7 @@ export function nearestHighlight(hex: string): string {
 }
 
 /** A DIB (BITMAPINFOHEADER + bits) as a BMP file. */
-function dibToBmp(dib: Uint8Array): Uint8Array {
+export function dibToBmp(dib: Uint8Array): Uint8Array {
   const dv = new DataView(dib.buffer, dib.byteOffset, dib.byteLength);
   const hdr = dv.getUint32(0, true);
   const bits = dv.getUint16(14, true);
@@ -1363,7 +1363,7 @@ function dibToBmp(dib: Uint8Array): Uint8Array {
 }
 
 /** RTF stores WMF without the placeable header; add one so the data is a valid .wmf file. */
-function wmfWithHeader(data: Uint8Array, picw: number, pich: number): Uint8Array {
+export function wmfWithHeader(data: Uint8Array, picw: number, pich: number): Uint8Array {
   if (data[0] === 0xd7 && data[1] === 0xcd) return data;
   const h = new Uint8Array(22);
   const dv = new DataView(h.buffer);
