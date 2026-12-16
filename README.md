@@ -163,12 +163,21 @@ Bir makronuz Word'de farklı davranıyorsa, küçük bir örnek belgeyle birlikt
 
 ## Kurulum (macOS)
 
-GitHub Actions her gönderimde macOS uygulamasını derler: Apple Silicon (arm64) ve Intel (x64) için `.dmg` ve `.zip`.
+Her gönderimden sonra GitHub Actions macOS uygulamasını derler ve sonucu repodaki **[Releases](../../releases)** sayfasına koyar:
+Apple Silicon (arm64) ve Intel (x64) için `.dmg` ve `.zip`.
 
-1. Repodaki **Actions → Build** çalışmasının **NewWord-macOS** çıktısını indirin.
+- Ana dal (`claude/serene-fermat-rwcuuh`) derlemeleri **Latest** sürüm olarak, `build-<numara>` etiketiyle yayımlanır.
+- Diğer dalların derlemeleri **Pre-release** olarak yayımlanır.
+- `v` ile başlayan bir etiket gönderirseniz (ör. `v0.2.0`) o etiketle normal bir sürüm oluşur.
+  Dosya adlarındaki sürüm `package.json`'dan gelir; etiketlemeden önce oradaki `version` alanını güncelleyin.
+- Yalnızca belgeleri (`*.md`, `LICENSE`) değiştiren gönderimler derleme ve sürüm üretmez; pull request derlemeleri de yayımlanmaz (çıktıları Actions'ta kalır).
+
+1. **Releases** sayfasından Mac'inize uygun dosyayı indirin:
+   - Apple Silicon (M1 ve sonrası): `NewWord-<sürüm>-arm64.dmg`
+   - Intel: `NewWord-<sürüm>-x64.dmg`
 2. `.dmg` dosyasını açın ve NewWord'ü Uygulamalar klasörüne sürükleyin.
 3. Uygulama Apple Developer ID ile imzalanmadığı için (yalnızca ad-hoc imzalıdır) ilk açılışta macOS uyarı verir.
-   - Uygulamaya sağ tıklayıp **Aç**'ı seçin,
+   - **Sistem Ayarları → Gizlilik ve Güvenlik** bölümünde **Yine de Aç**'ı seçin,
    - ya da Terminal'de karantina işaretini kaldırın:
 
 ```bash

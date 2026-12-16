@@ -79,6 +79,7 @@
           ]
         }
       ],
+      "artifactName": "${productName}-${version}-${arch}.${ext}",
       "hardenedRuntime": false,
       "darkModeSupport": false,
       "extendInfo": {
