@@ -71,6 +71,16 @@ export class DocBuilder {
   bookmark(name: string, kind: 'start' | 'end') { this.inline(schema.nodes.bookmark.create({ name, kind })); }
   footnoteRef(id: string, kind: 'footnote' | 'endnote', marks?: RunFmt) { this.inline(schema.nodes.footnote_ref.create({ id, kind }), marks); }
 
+  /** Remove trailing spaces at the end of the current paragraph (HTML whitespace collapsing). */
+  trimTrailingSpace() {
+    if (this.pendingText) { this.pendingText = this.pendingText.replace(/ +$/, ''); return; }
+    const last = this.inl[this.inl.length - 1];
+    if (last && last.isText) {
+      const t = last.text!.replace(/ +$/, '');
+      if (t !== last.text) { if (t) this.inl[this.inl.length - 1] = schema.text(t, last.marks); else this.inl.pop(); }
+    }
+  }
+
   /** True when the current paragraph has content. */
   get hasInline(): boolean { return this.inl.length > 0 || this.pendingText.length > 0; }
 

@@ -5,6 +5,8 @@ import { readTxt, writeTxt, plainText } from '../src/core/formats/txt';
 import { readWordXml, writeFlatOpc, writeWord2003Xml, readFlatOpc } from '../src/core/formats/wordml';
 import { decodeTextFile, encodeText } from '../src/core/formats/builder';
 import { readRtf, writeRtf } from '../src/core/formats/rtf';
+import { readHtml, writeHtml, readMht, writeMht, parseHtml } from '../src/core/formats/html';
+import { DocBuilder, schema } from '../src/core/formats/builder';
 import { WordDocument } from '../src/core/model/document';
 import { dump } from './helpers/dump';
 
@@ -164,5 +166,105 @@ describe('RTF', () => {
     expect(dump(back).slice(0, 1)).toEqual(lines.slice(0, 1));
     expect(back.doc.child(1).child(0).child(0).attrs.rowspan).toBe(2);
     expect(back.footnotes.size).toBe(1);
+  });
+});
+
+/** A 2×1 red/blue PNG. */
+const PNG = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAEElEQVR4nGP4z8DwHwyBDAAz9wX7LsJhfwAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0));
+
+function noteAndImageDoc(): WordDocument {
+  const wd = new WordDocument();
+  const b = new DocBuilder();
+  b.text('Resim: ');
+  b.image('data:image/png;base64,' + btoa(String.fromCharCode(...PNG)), 30, 15, { contentType: 'image/png' });
+  b.text(' ve not');
+  const nb = new DocBuilder();
+  nb.text('Dipnot içeriği');
+  nb.endPara({ styleId: 'FootnoteText' });
+  wd.footnotes.set('1', nb.finish());
+  b.footnoteRef('1', 'footnote');
+  b.endPara();
+  wd.doc = b.finish();
+  return wd;
+}
+
+describe('HTML and MHT', () => {
+  it('parses tolerant HTML with conditional comments', () => {
+    const root = parseHtml('<p>a<b>b<p>c<![if !supportLists]>x<![endif]><table><tr><td>1<td>2</table>');
+    const ps = root.children.filter((c) => typeof c !== 'string' && c.tag === 'p');
+    expect(ps.length).toBe(2);
+  });
+  it('reads HTML written by LibreOffice', () => {
+    const wd = readHtml(readFileSync(FX + 'sample.html'));
+    checkSample(wd, { bookmarks: false, headers: false });
+    const lines = dump(wd);
+    expect(lines).toContain('[@ListParagraph #1.0] Birinci madde');
+    expect(lines).toContain('[@ListParagraph #2.0] Bir');
+    expect(lines).toContain('[^center] Ortalanmış paragraf');
+    expect(wd.numbering.level(wd.doc.child(4).attrs.numId, 0)?.numFmt).toBe('bullet');
+  });
+  it('reads plain web HTML', () => {
+    const html = `<html><head><meta charset="utf-8"><title>Web</title><style>.k{font-weight:bold} p.c{text-align:center}</style></head>
+      <body><h1>Başlık</h1><p class=c>Orta <span class=k>kalın</span> <a href="https://example.com">bağ</a></p>
+      <ol start=3><li>üç<ul><li>iç</li></ul></li><li>dört</li></ol><pre>a  b
+c</pre><table border=1><tr><th>A</th><td rowspan=2>B</td></tr><tr><td colspan=1>C</td></tr></table></body></html>`;
+    const wd = readHtml(html);
+    const lines = dump(wd);
+    expect(lines[0]).toBe('[@Heading1] Başlık');
+    expect(lines[1]).toBe('[^center] Orta {B:kalın} {L:bağ}');
+    expect(lines[2]).toMatch(/^\[@ListParagraph #(\d+)\.0\] üç$/);
+    expect(lines[3]).toMatch(/^\[@ListParagraph #\d+\.1\] iç$/);
+    expect(lines[4]).toMatch(/^\[@ListParagraph #\d+\.0\] dört$/);
+    const numId = wd.doc.child(2).attrs.numId;
+    expect(wd.numbering.nums.get(numId)?.overrides?.[0]?.start ?? wd.numbering.level(numId, 0)?.start).toBe(3);
+    expect(lines).toContain('[@HTMLPreformatted] a  b');
+    expect(lines).toContain('[@HTMLPreformatted] c');
+    let table: any = null;
+    wd.doc.forEach((n) => { if (n.type.name === 'table') table = n; });
+    expect(table).toBeTruthy();
+    expect(table.child(0).child(1).attrs.rowspan).toBe(2);
+    expect(wd.props.title).toBe('Web');
+  });
+  it('round-trips DOCX content through Word HTML', () => {
+    const wd = readDocx(readFileSync(FX + 'sample.docx'));
+    const bytes = writeHtml(wd);
+    writeFileSync(OUT + 'sample-out.html', bytes);
+    const html = new TextDecoder().decode(bytes);
+    expect(html).toContain('mso-list:');
+    expect(html).toContain('<![if !supportLists]>');
+    const back = readHtml(bytes);
+    checkSample(back, { headers: false });
+    expect(back.variables.get('Musteri')).toBe('ACME');
+    const strip = (l: string[]) => l.map((x) => x.replace(/\[[^\]]*\] /, ''));
+    expect(strip(dump(back))).toEqual(strip(dump(wd)));
+    expect(dump(back)[4]).toMatch(/^\[@ListBullet #\d+\.0\] Birinci madde$/);
+  });
+  it('keeps images and footnotes through HTML', () => {
+    const wd = noteAndImageDoc();
+    const back = readHtml(writeHtml(wd));
+    expect(dump(back)[0]).toBe('Resim: <IMG> ve not<FN1>');
+    expect(back.footnotes.get('1')?.textContent).toBe('Dipnot içeriği');
+    let img: any = null;
+    back.doc.descendants((n) => { if (n.type.name === 'image') img = n.attrs; });
+    expect(img.width).toBeCloseTo(30, 0);
+    expect(img.src.startsWith('data:image/png')).toBe(true);
+  });
+  it('round-trips MHT (single file web page) with images', () => {
+    const wd = noteAndImageDoc();
+    wd.props.title = 'MHT testi';
+    const bytes = writeMht(wd);
+    writeFileSync(OUT + 'note-image.mht', bytes);
+    const text = new TextDecoder().decode(bytes);
+    expect(text).toMatch(/Content-Type: multipart\/related/);
+    expect(text).toMatch(/Content-Location: [^\r\n]*image001\.png/);
+    const back = readMht(bytes);
+    expect(back.sourceFormat).toBe('mht');
+    expect(dump(back)[0]).toBe('Resim: <IMG> ve not<FN1>');
+    let src = '';
+    back.doc.descendants((n) => { if (n.type.name === 'image') src = n.attrs.src; });
+    expect(src.startsWith('data:image/png;base64,')).toBe(true);
+    expect(back.props.title).toBe('MHT testi');
+    const docx = readMht(writeMht(readDocx(readFileSync(FX + 'sample.docx'))));
+    checkSample(docx, { headers: false });
   });
 });
