@@ -7,7 +7,7 @@ function start() {
   const req = ipcRenderer.sendSync('prompt:get') as PromptReq | null;
   if (!req) { ipcRenderer.send('prompt:done', null); return; }
   const tr = req.lang === 'tr';
-  document.title = req.title || 'Microsoft Word';
+  document.title = !req.title || req.title === 'Microsoft Word' ? 'NewWord' : req.title;
   const msg = document.querySelector('.msg') as HTMLElement;
   const input = document.getElementById('value') as HTMLInputElement;
   const ok = document.getElementById('ok') as HTMLButtonElement;

@@ -237,7 +237,7 @@ export class Vbe {
     if (!m) return;
     const { header, body } = splitHeader(m.code);
     this.current = { wd, module: m.name, header, type: m.type };
-    this.titleEl.textContent = `${wd === this.ui.app.normal ? 'Normal' : wd.vba?.name || 'Project'} - ${m.name} (${t('vbe.title').includes('Visual') ? 'Code' : 'Kod'})`;
+    this.titleEl.textContent = `${wd === this.ui.app.normal ? 'Normal' : wd.vba?.name || 'Project'} - ${m.name} (${getLang() === 'tr' ? 'Kod' : 'Code'})`;
     this.note.hidden = m.type !== 'form';
     this.note.textContent = t('vbe.formNote');
     this.editor?.destroy();

@@ -12,17 +12,23 @@
     "dev": "node scripts/build.mjs --watch",
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "dist:mac": "npm run build && electron-builder --mac"
+    "dist:mac": "npm run build -- --prod && electron-builder --mac",
+    "dist:linux": "npm run build -- --prod && electron-builder --linux"
   },
-  "dependencies": {
+  "devDependencies": {
     "@codemirror/commands": "^6.11.2",
     "@codemirror/language": "^6.13.1",
     "@codemirror/legacy-modes": "^6.5.5",
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.3",
+    "@types/node": "^26.6.12",
     "@xmldom/xmldom": "^0.9.12",
     "cfb": "^1.2.2",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
     "fflate": "^0.8.4",
+    "linkedom": "^0.18.15",
     "pdfjs-dist": "^6.5.438",
     "prosemirror-commands": "^1.7.2",
     "prosemirror-dropcursor": "^1.8.4",
@@ -34,15 +40,151 @@
     "prosemirror-state": "^1.4.4",
     "prosemirror-tables": "^1.8.5",
     "prosemirror-transform": "^1.13.0",
-    "prosemirror-view": "^1.44.4"
-  },
-  "devDependencies": {
-    "@types/node": "^26.6.12",
-    "electron": "^45.7.0",
-    "electron-builder": "^26.18.0",
-    "esbuild": "^0.28.2",
-    "linkedom": "^0.18.15",
+    "prosemirror-view": "^1.44.4",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
+  },
+  "author": "NewWord contributors",
+  "homepage": "https://github.com/kursatkaankara/NewWord",
+  "build": {
+    "appId": "org.newword.app",
+    "productName": "NewWord",
+    "copyright": "Copyright © NewWord contributors — MIT License",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "!dist/**/*.map",
+      "package.json"
+    ],
+    "asar": true,
+    "mac": {
+      "category": "public.app-category.productivity",
+      "icon": "build/icon.png",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "hardenedRuntime": false,
+      "darkModeSupport": false,
+      "extendInfo": {
+        "NSDocumentsFolderUsageDescription": "NewWord opens and saves documents in your Documents folder.",
+        "NSDesktopFolderUsageDescription": "NewWord opens and saves documents on your Desktop.",
+        "NSDownloadsFolderUsageDescription": "NewWord opens documents from your Downloads folder."
+      },
+      "identity": "-"
+    },
+    "dmg": {
+      "title": "NewWord ${version}"
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "Office",
+      "icon": "build/icon.png"
+    },
+    "fileAssociations": [
+      {
+        "ext": "docx",
+        "name": "Word Document",
+        "role": "Editor"
+      },
+      {
+        "ext": "docm",
+        "name": "Word Macro-Enabled Document",
+        "role": "Editor"
+      },
+      {
+        "ext": "doc",
+        "name": "Word 97-2003 Document",
+        "role": "Editor"
+      },
+      {
+        "ext": "dotx",
+        "name": "Word Template",
+        "role": "Editor"
+      },
+      {
+        "ext": "dotm",
+        "name": "Word Macro-Enabled Template",
+        "role": "Editor"
+      },
+      {
+        "ext": "dot",
+        "name": "Word 97-2003 Template",
+        "role": "Editor"
+      },
+      {
+        "ext": "rtf",
+        "name": "Rich Text Format",
+        "role": "Editor"
+      },
+      {
+        "ext": "odt",
+        "name": "OpenDocument Text",
+        "role": "Editor"
+      },
+      {
+        "ext": "fodt",
+        "name": "Flat OpenDocument Text",
+        "role": "Editor"
+      },
+      {
+        "ext": "txt",
+        "name": "Plain Text",
+        "role": "Viewer"
+      },
+      {
+        "ext": "htm",
+        "name": "Web Page",
+        "role": "Viewer"
+      },
+      {
+        "ext": "html",
+        "name": "Web Page",
+        "role": "Viewer"
+      },
+      {
+        "ext": "mht",
+        "name": "Single File Web Page",
+        "role": "Viewer"
+      },
+      {
+        "ext": "mhtml",
+        "name": "Single File Web Page",
+        "role": "Viewer"
+      },
+      {
+        "ext": "xml",
+        "name": "Word XML Document",
+        "role": "Viewer"
+      },
+      {
+        "ext": "pdf",
+        "name": "PDF",
+        "role": "Viewer"
+      },
+      {
+        "ext": "wps",
+        "name": "Works Document",
+        "role": "Viewer"
+      }
+    ],
+    "publish": null
   }
 }

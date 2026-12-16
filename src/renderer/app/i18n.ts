@@ -63,7 +63,7 @@ const S: Record<string, [string, string]> = {
   'header.first': ['İlk sayfada farklı', 'Different first page'], 'header.oddEven': ['Tek ve çift sayfalarda farklı', 'Different odd & even pages'],
   'header.kind.default': ['Tüm sayfalar', 'All pages'], 'header.kind.first': ['İlk sayfa', 'First page'], 'header.kind.even': ['Çift sayfalar', 'Even pages'],
   'footnotes': ['Dipnotlar', 'Footnotes'], 'endnotes': ['Son Notlar', 'Endnotes'],
-  'immediate': ['Hemen', 'Immediate'], 'project': ['Proje', 'Project'], 'vbe.title': ['Microsoft Visual Basic for Applications', 'Microsoft Visual Basic for Applications'],
+  'immediate': ['Hemen', 'Immediate'], 'project': ['Proje', 'Project'], 'vbe.title': ['VBA Düzenleyicisi', 'VBA Editor'],
   'vbe.insertModule': ['Modül Ekle', 'Insert Module'], 'vbe.insertClass': ['Sınıf Modülü Ekle', 'Insert Class Module'], 'vbe.remove': ['Modülü Kaldır', 'Remove Module'],
   'vbe.runSub': ['Sub Çalıştır (F5)', 'Run Sub (F5)'], 'vbe.reset': ['Sıfırla', 'Reset'], 'vbe.back': ['Belgeye Dön', 'Back to Document'],
   'vbe.modules': ['Modüller', 'Modules'], 'vbe.classModules': ['Sınıf Modülleri', 'Class Modules'], 'vbe.forms': ['Formlar', 'Forms'], 'vbe.objects': ['Microsoft Word Nesneleri', 'Microsoft Word Objects'],

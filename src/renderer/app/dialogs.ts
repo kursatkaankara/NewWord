@@ -130,7 +130,7 @@ export class Dialogs {
     b.querySelector('p')!.textContent = i.description;
     if (i.module || i.proc) b.querySelector('small')!.textContent = `${i.module}${i.proc ? '.' + i.proc : ''}${i.line ? ` (${getLang() === 'tr' ? 'satır' : 'line'} ${i.line})` : ''}`;
     const canDebug = !!i.module;
-    this.open('Microsoft Visual Basic', b, [
+    this.open('NewWord — VBA', b, [
       { label: t('btn.end'), primary: !canDebug, cancel: true },
       { label: t('btn.debug'), primary: canDebug, disabled: !canDebug, onClick: () => { this.ui.vbe.open(ctx ?? undefined); this.ui.vbe.showError(err, ctx); } },
     ], { width: 480 });

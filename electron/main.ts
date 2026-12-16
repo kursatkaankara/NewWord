@@ -164,8 +164,8 @@ ipcMain.on('msgbox', (e, prompt: string, buttons: number, title: string) => {
   const cancelIndex = set.indexOf(2) >= 0 ? set.indexOf(2) : set.length === 1 ? 0 : set.indexOf(7) >= 0 ? set.indexOf(7) : -1;
   const opts = {
     type: type as any, buttons: set.map((b) => MB_LABELS[lang][b]), defaultId: def, cancelId: cancelIndex < 0 ? undefined : cancelIndex,
-    title: title || 'Microsoft Word', message: isMac ? (title && title !== 'Microsoft Word' ? title : String(prompt)) : String(prompt),
-    detail: isMac && title && title !== 'Microsoft Word' ? String(prompt) : undefined, noLink: true,
+    title: shownTitle(title), message: isMac ? (title && !DEFAULT_TITLES.has(title) ? title : String(prompt)) : String(prompt),
+    detail: isMac && title && !DEFAULT_TITLES.has(title) ? String(prompt) : undefined, noLink: true,
   };
   const parent = parentFor(e);
   const r = parent ? dialog.showMessageBoxSync(parent, opts) : dialog.showMessageBoxSync(opts);
@@ -184,6 +184,18 @@ ipcMain.on('confirm-save', (e, name: string) => {
   const r = parent ? dialog.showMessageBoxSync(parent, opts) : dialog.showMessageBoxSync(opts);
   e.returnValue = r === 0 ? 'save' : r === 1 ? 'discard' : 'cancel';
 });
+
+/**
+ * The object model calls itself "Microsoft Word" (Application.Name, the default MsgBox title)
+ * because macros test it; on screen the default titles show this application's name.
+ */
+const DEFAULT_TITLES = new Set(['Microsoft Word', 'Microsoft Visual Basic']);
+function shownTitle(title: string | undefined | null): string {
+  if (!title) return 'NewWord';
+  if (title === 'Microsoft Word') return 'NewWord';
+  if (title === 'Microsoft Visual Basic') return 'NewWord — VBA';
+  return title;
+}
 
 // ------------------------------------------------------------------ InputBox / password prompt
 
@@ -207,7 +219,7 @@ function centerOn(child: BrowserWindow, parent?: BrowserWindow) {
 
 ipcMain.on('prompt', (e, req: PromptReq) => {
   const parent = parentFor(e);
-  const w = childWindow(parent, { width: 440, height: req.kind === 'password' ? 170 : 200, resizable: false, title: req.title || 'Microsoft Word' });
+  const w = childWindow(parent, { width: 440, height: req.kind === 'password' ? 170 : 200, resizable: false, title: shownTitle(req.title) });
   const id = w.webContents.id;
   prompts.set(id, { req: { ...req, lang: req.lang ?? currentLang() }, reply: e, win: w, done: false, parent });
   parent?.setEnabled(false);
