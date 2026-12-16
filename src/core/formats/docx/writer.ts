@@ -235,7 +235,7 @@ class BodyWriter {
       case 'field': {
         const code = String(n.attrs.code || '').trim();
         return `<w:r>${rpr}<w:fldChar w:fldCharType="begin"/></w:r><w:r>${rpr}<w:instrText xml:space="preserve"> ${esc(code)} </w:instrText></w:r>` +
-          `<w:r>${rpr}<w:fldChar w:fldCharType="separate"/></w:r><w:r>${rpr}<w:t>${esc(n.attrs.result || '1')}</w:t></w:r><w:r>${rpr}<w:fldChar w:fldCharType="end"/></w:r>`;
+          `<w:r>${rpr}<w:fldChar w:fldCharType="separate"/></w:r><w:r>${rpr}<w:t xml:space="preserve">${esc(n.attrs.result || (/^(PAGE|NUMPAGES|SECTIONPAGES)\b/i.test(code) ? '1' : ''))}</w:t></w:r><w:r>${rpr}<w:fldChar w:fldCharType="end"/></w:r>`;
       }
       case 'footnote_ref': {
         const tag = n.attrs.kind === 'endnote' ? 'endnoteReference' : 'footnoteReference';

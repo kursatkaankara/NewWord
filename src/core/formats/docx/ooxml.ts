@@ -146,6 +146,11 @@ export function parseRunProps(rPr: XEl | null, theme?: ThemeFonts): RunProps {
         if (f) r.font = f;
         break;
       }
+      case 'font': { // Word 2003 XML auxiliary wx:font
+        const f = attr(e, 'wx:val');
+        if (f && !r.font) r.font = f;
+        break;
+      }
       case 'sz': { const n = intAttr(e, 'w:val'); if (n) r.size = n / 2; break; }
       case 'color': {
         const v = attr(e, 'w:val');
@@ -199,6 +204,13 @@ export function parseParaProps(pPr: XEl | null): ParaProps {
           const rule = attr(e, 'w:lineRule');
           p.lineRule = rule === 'exact' ? 'exact' : rule === 'atLeast' ? 'atLeast' : 'auto';
         }
+        break;
+      }
+      case 'listPr': { // Word 2003 XML: w:ilfo is the list instance (mapped to numId)
+        const ilfo = attr(child(e, 'ilfo'), 'w:val');
+        const ilvl = intAttr(child(e, 'ilvl'), 'w:val');
+        if (ilfo !== null) p.numId = ilfo;
+        if (ilvl !== undefined) p.ilvl = ilvl;
         break;
       }
       case 'numPr': {

@@ -57,9 +57,15 @@ export function paraPropsToAttrs(p: ReturnType<typeof parseParaProps>, styleId: 
   return a;
 }
 
-interface FieldState { code: string; phase: 'code' | 'result'; emitted: boolean; link?: { href: string; anchor: string | null } }
+interface FieldState {
+  code: string; phase: 'code' | 'result'; emitted: boolean; link?: { href: string; anchor: string | null };
+  /** Collecting the result text of a single-paragraph field that becomes a `field` node. */
+  inline?: boolean; buf?: string; marks?: readonly Mark[] | null;
+}
 
 const SPECIAL_FIELDS = /^(PAGE|NUMPAGES|SECTIONPAGES)\b/i;
+/** Fields whose result is plain text inside one paragraph: kept as `field` nodes so macros see them. */
+export const INLINE_FIELDS = /^(?:=|(?:DOCVARIABLE|DOCPROPERTY|MERGEFIELD|MERGESEQ|MERGEREC|REF|PAGEREF|NOTEREF|STYLEREF|SEQ|DATE|TIME|CREATEDATE|SAVEDATE|PRINTDATE|EDITTIME|FILENAME|FILESIZE|AUTHOR|TITLE|SUBJECT|KEYWORDS|COMMENTS|LASTSAVEDBY|NUMWORDS|NUMCHARS|USERNAME|USERINITIALS|USERADDRESS|TEMPLATE|REVNUM|INFO|SECTION|SYMBOL|LISTNUM|AUTONUM|AUTONUMLGL|AUTONUMOUT|MACROBUTTON|QUOTE|IF|ASK|FILLIN|SET|COMPARE|BIDIOUTLINE|GOTOBUTTON|BARCODE|DISPLAYBARCODE)\b)/i;
 
 export class BodyParser {
   fieldStack: FieldState[] = [];
@@ -114,6 +120,9 @@ export class BodyParser {
       case 'bookmarkStart': case 'bookmarkEnd':
         this.marker(el, this.pendingMarkers);
         break;
+      case 'annotation': // Word 2003 XML bookmarks (aml:annotation)
+        this.annotation(el, this.pendingMarkers);
+        break;
       case 'sect': case 'sub-section': // Word 2003 XML wrappers
         for (const e of elements(el)) this.block(e, out);
         break;
@@ -137,6 +146,37 @@ export class BodyParser {
     }
   }
 
+  annotation(el: XEl, into: PMNode[]) {
+    const t = attr(el, 'w:type') || '';
+    if (t === 'Word.Bookmark.Start') {
+      const name = attr(el, 'w:name') || '';
+      if (!name) return;
+      this.bookmarkNames.set('a' + (attr(el, 'aml:id') || ''), name);
+      into.push(schema.node('bookmark', { name, kind: 'start' }));
+    } else if (t === 'Word.Bookmark.End') {
+      const name = this.bookmarkNames.get('a' + (attr(el, 'aml:id') || ''));
+      if (name) into.push(schema.node('bookmark', { name, kind: 'end' }));
+    } else if (t === 'Word.Insertion') {
+      // tracked insertion: content is part of the text
+      for (const c of elements(el, 'content')) this.inlines(c, into, Mark.none);
+    }
+  }
+
+  /** Word 2003 XML stores footnote/endnote text inline in the reference run. */
+  inlineNote(el: XEl, out: PMNode[], marks: readonly Mark[]) {
+    const kind = localName(el) === 'endnote' ? 'endnote' : 'footnote';
+    const map = kind === 'footnote' ? this.wd.footnotes : this.wd.endnotes;
+    let n = map.size + 1;
+    while (map.has(String(n))) n++;
+    const id = String(n);
+    const saved = { fs: this.fieldStack, pm: this.pendingMarkers, fl: this.floating };
+    this.fieldStack = []; this.pendingMarkers = []; this.floating = [];
+    const bl = this.blocks(el);
+    this.fieldStack = saved.fs; this.pendingMarkers = saved.pm; this.floating = saved.fl;
+    map.set(id, stripMarkers(schema.node('doc', null, bl.length ? bl : [schema.node('paragraph')])));
+    out.push(schema.node('footnote_ref', { id, kind, custom: null }, undefined, marks.filter((m) => m.type !== schema.marks.cstyle)));
+  }
+
   paragraph(p: XEl): PMNode {
     const pPr = child(p, 'pPr');
     const props = parseParaProps(pPr);
@@ -155,6 +195,7 @@ export class BodyParser {
     const inline: PMNode[] = [];
     if (this.pendingMarkers.length) { inline.push(...this.pendingMarkers); this.pendingMarkers = []; }
     this.inlines(p, inline, Mark.none);
+    this.releaseCollectors(inline);
     return schema.node('paragraph', attrs, inline);
   }
 
@@ -175,6 +216,14 @@ export class BodyParser {
           const instr = (attr(el, 'w:instr') || '').trim();
           if (SPECIAL_FIELDS.test(instr)) {
             out.push(schema.node('field', { code: instr, result: textOf(el) }));
+          } else if (INLINE_FIELDS.test(instr) && !this.suppressed()) {
+            const r0 = descendants(el, 'r')[0];
+            const rPr = r0 ? child(r0, 'rPr') : null;
+            let fm = baseMarks;
+            for (const m of runPropsToMarks(parseRunProps(rPr, this.theme), attr(child(rPr, 'rStyle'), 'w:val'))) fm = m.addToSet(fm);
+            const collector = this.collector();
+            if (collector) collector.buf += textOf(el);
+            else out.push(schema.node('field', { code: instr, result: descendants(el, 't').map(textOf).join('') }, undefined, fm));
           } else {
             const link = this.hyperlinkFromCode(instr);
             this.inlines(el, out, link ? schema.marks.link.create(link).addToSet(baseMarks) : baseMarks);
@@ -183,6 +232,9 @@ export class BodyParser {
         }
         case 'bookmarkStart': case 'bookmarkEnd':
           this.marker(el, out);
+          break;
+        case 'annotation':
+          this.annotation(el, out);
           break;
         case 'ins': case 'moveTo': case 'smartTag': case 'customXml': case 'dir': case 'bdo':
           this.inlines(el, out, baseMarks);
@@ -216,6 +268,21 @@ export class BodyParser {
     return { href: m[1], anchor: m[2] || null };
   }
 
+  /** The innermost field collecting its result as text, if any. */
+  collector(): FieldState | undefined {
+    for (let i = this.fieldStack.length - 1; i >= 0; i--) if (this.fieldStack[i].inline) return this.fieldStack[i];
+    return undefined;
+  }
+
+  /** A paragraph ends inside a collecting field: its result spans paragraphs, so keep it as plain text. */
+  releaseCollectors(out: PMNode[]) {
+    for (const f of this.fieldStack) {
+      if (!f.inline) continue;
+      if (f.buf) out.push(schema.text(f.buf, f.marks || Mark.none));
+      f.inline = false; f.buf = '';
+    }
+  }
+
   inField(): FieldState | undefined {
     return this.fieldStack[this.fieldStack.length - 1];
   }
@@ -238,7 +305,12 @@ export class BodyParser {
     const linkField = this.fieldStack.find((f) => f.phase === 'result' && f.link);
     if (linkField) marks = schema.marks.link.create(linkField.link).addToSet(marks);
 
-    const text = (t: string) => { if (t && !this.suppressed()) out.push(schema.text(t, marks)); };
+    const text = (t: string) => {
+      if (!t || this.suppressed()) return;
+      const c = this.collector();
+      if (c) { c.buf += t; if (!c.marks) c.marks = marks; return; }
+      out.push(schema.text(t, marks));
+    };
     for (const el of elements(r)) {
       switch (localName(el)) {
         case 't': text(textOf(el)); break;
@@ -272,10 +344,16 @@ export class BodyParser {
               }
               const link = this.hyperlinkFromCode(code);
               if (link) f.link = link;
+              else if (!f.emitted && INLINE_FIELDS.test(code) && !this.suppressed()) { f.inline = true; f.buf = ''; f.marks = null; }
             }
           } else if (t === 'end') {
             const f = this.fieldStack.pop();
             if (f && !f.emitted && SPECIAL_FIELDS.test(f.code.trim()) && !this.suppressed()) out.push(schema.node('field', { code: f.code.trim(), result: '' }, undefined, marks));
+            else if (f && f.inline) {
+              const outer = this.collector();
+              if (outer) outer.buf += f.buf || '';
+              else out.push(schema.node('field', { code: f.code.trim(), result: f.buf || '' }, undefined, f.marks || marks));
+            }
           }
           break;
         }
@@ -304,6 +382,9 @@ export class BodyParser {
           break;
         }
         case 'footnoteRef': case 'endnoteRef': break;
+        case 'footnote': case 'endnote':
+          if (!this.suppressed()) this.inlineNote(el, out, marks);
+          break;
       }
     }
   }
