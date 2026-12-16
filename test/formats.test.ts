@@ -7,6 +7,9 @@ import { decodeTextFile, encodeText } from '../src/core/formats/builder';
 import { readRtf, writeRtf } from '../src/core/formats/rtf';
 import { readHtml, writeHtml, readMht, writeMht, parseHtml } from '../src/core/formats/html';
 import { DocBuilder, schema } from '../src/core/formats/builder';
+import { readOdt, writeOdt } from '../src/core/formats/odt';
+import { unzipSync } from 'fflate';
+import { ListCounter } from '../src/core/model/numbering';
 import { WordDocument } from '../src/core/model/document';
 import { dump } from './helpers/dump';
 
@@ -216,7 +219,7 @@ c</pre><table border=1><tr><th>A</th><td rowspan=2>B</td></tr><tr><td colspan=1>
     expect(lines[3]).toMatch(/^\[@ListParagraph #\d+\.1\] iç$/);
     expect(lines[4]).toMatch(/^\[@ListParagraph #\d+\.0\] dört$/);
     const numId = wd.doc.child(2).attrs.numId;
-    expect(wd.numbering.nums.get(numId)?.overrides?.[0]?.start ?? wd.numbering.level(numId, 0)?.start).toBe(3);
+    expect(wd.numbering.nums.get(numId)?.startOverrides[0] ?? wd.numbering.level(numId, 0)?.start).toBe(3);
     expect(lines).toContain('[@HTMLPreformatted] a  b');
     expect(lines).toContain('[@HTMLPreformatted] c');
     let table: any = null;
@@ -266,5 +269,109 @@ c</pre><table border=1><tr><th>A</th><td rowspan=2>B</td></tr><tr><td colspan=1>
     expect(back.props.title).toBe('MHT testi');
     const docx = readMht(writeMht(readDocx(readFileSync(FX + 'sample.docx'))));
     checkSample(docx, { headers: false });
+  });
+});
+
+describe('OpenDocument', () => {
+  it('reads ODT written by LibreOffice', () => {
+    const wd = readOdt(readFileSync(FX + 'sample.odt'));
+    checkSample(wd);
+    expect(wd.variables.get('Musteri')).toBe('ACME');
+    const lines = dump(wd);
+    expect(lines).toContain('[@ListBullet] Birinci madde');
+    expect(lines).toContain('[@ListNumber] Bir');
+    expect(lines).toContain('[@Heading1] Başlık Bir');
+    expect(lines).toContain('[^center] Ortalanmış paragraf');
+    expect(wd.styles.get('Heading1')?.rPr.bold).toBe(true);
+    let red = '';
+    wd.doc.descendants((n) => { if (n.isText && n.marks.some((m) => m.type.name === 'color' && m.attrs.val === 'FF0000')) red += n.text; });
+    expect(red).toBe('kırmızı');
+    // Word: 1440 twips to the body, 720 to the header
+    expect(wd.section.header).toBe(720);
+    expect(wd.section.pageWidth).toBe(12240);
+    let pb = false;
+    wd.doc.forEach((p) => { if (p.textContent === 'İkinci sayfa metni.') pb = !!p.attrs.pageBreakBefore; });
+    expect(pb).toBe(true);
+  });
+  it('reads flat ODT (.fodt)', () => {
+    const wd = readOdt(readFileSync(FX + 'sample.fodt'));
+    checkSample(wd);
+    expect(wd.sourceFormat).toBe('fodt');
+  });
+  it('round-trips DOCX content through ODT', () => {
+    const wd = readDocx(readFileSync(FX + 'sample.docx'));
+    const bytes = writeOdt(wd);
+    writeFileSync(OUT + 'sample-out.odt', bytes);
+    const files = unzipSync(bytes);
+    expect(new TextDecoder().decode(files['mimetype'])).toBe('application/vnd.oasis.opendocument.text');
+    // the mimetype entry is first and stored uncompressed
+    expect(new TextDecoder().decode(bytes.slice(30, 38))).toBe('mimetype');
+    expect(bytes[8]).toBe(0);
+    const back = readOdt(bytes);
+    checkSample(back);
+    expect(back.variables.get('Musteri')).toBe('ACME');
+    const norm = (l: string[]) => l.map((x) => x.replace(/<PB>/g, ''));
+    expect(norm(dump(back))).toEqual(norm(dump(wd)));
+    expect(back.section.marginTop).toBe(wd.section.marginTop);
+    expect(back.section.header).toBe(wd.section.header);
+  });
+  it('keeps notes, images, nested lists, merged cells and fields', () => {
+    const wd = noteAndImageDoc();
+    const b = new DocBuilder();
+    const numId = wd.numbering.createList('number');
+    b.text('Bir'); b.endPara({ numId, ilvl: 0 });
+    b.text('Bir-a'); b.endPara({ numId, ilvl: 1 });
+    b.text('İki'); b.endPara({ numId, ilvl: 0 });
+    b.text('ara'); b.endPara({});
+    b.text('Üç'); b.endPara({ numId, ilvl: 0 });
+    b.startTable({ borders: true });
+    b.startRow(); b.startCell({ colspan: 2 }); b.text('AB'); b.endPara(); b.endCell(); b.startCell({ rowspan: 2 }); b.text('C'); b.endPara(); b.endCell(); b.endRow();
+    b.startRow(); b.startCell(); b.text('D'); b.endPara(); b.endCell(); b.startCell(); b.text('E'); b.endPara(); b.endCell(); b.endRow();
+    b.endTable();
+    b.text('Sayfa '); b.field('PAGE', '1'); b.text('  iki  boşluk\tsekme'); b.endPara();
+    const extra = b.finish();
+    const content: any[] = [];
+    wd.doc.forEach((n) => content.push(n));
+    extra.forEach((n) => content.push(n));
+    wd.doc = schema.nodes.doc.create(null, content);
+    const back = readOdt(writeOdt(wd));
+    const lines = dump(back);
+    expect(lines[0]).toBe('Resim: <IMG> ve not<FN1>');
+    expect(back.footnotes.get('1')?.textContent).toBe('Dipnot içeriği');
+    expect(lines[1]).toMatch(/^\[#(\d+)\.0\] Bir$/);
+    expect(lines[2]).toMatch(/^\[#\d+\.1\] Bir-a$/);
+    expect(lines[3]).toMatch(/^\[#\d+\.0\] İki$/);
+    expect(lines[4]).toBe('ara');
+    expect(lines[5]).toMatch(/^\[#\d+\.0\] Üç$/);
+    // "Üç" continues the list: it is number 3
+    const ids = [1, 3, 5].map((i) => back.doc.child(i).attrs.numId);
+    const counter = new ListCounter(back.numbering);
+    const marks = [1, 2, 3, 4, 5].map((i) => { const p = back.doc.child(i); return p.attrs.numId ? counter.next(p.attrs.numId, p.attrs.ilvl) : null; });
+    expect(marks).toEqual(['1.', 'a.', '2.', null, '3.']);
+    void ids;
+    let table: any = null;
+    back.doc.forEach((n) => { if (n.type.name === 'table') table = n; });
+    expect(table.child(0).child(0).attrs.colspan).toBe(2);
+    expect(table.child(0).child(1).attrs.rowspan).toBe(2);
+    expect(table.attrs.borders).toBe(true);
+    expect(lines).toContain('Sayfa <F:PAGE=1>  iki  boşluk\tsekme');
+  });
+  it('reads Word macros that LibreOffice kept in an ODT', () => {
+    const wd = readOdt(readFileSync(FX + 'SimpleMacro-lo.odt'));
+    expect(wd.vba).toBeTruthy();
+    const m = wd.vba!.modules.find((x) => x.name === 'Module1')!;
+    expect(m.type).toBe('standard');
+    expect(m.code).toContain('Attribute VB_Name = "Module1"');
+    expect(m.code).toContain('Sub TestMacro()');
+    expect(m.code).not.toContain('VBASupport');
+    expect(wd.vba!.modules.find((x) => x.name === 'ThisDocument')?.type).toBe('document');
+  });
+  it('keeps macros through ODT', () => {
+    const wd = readDocx(readFileSync(FX + 'poi/SimpleMacro.docm'));
+    const back = readOdt(writeOdt(wd));
+    const orig = wd.vba!.modules.find((x) => x.name === 'Module1')!;
+    const got = back.vba!.modules.find((x) => x.name === 'Module1')!;
+    const body = (c: string) => c.split('\n').filter((l) => !/^Attribute /.test(l)).join('\n').trim();
+    expect(body(got.code)).toBe(body(orig.code));
   });
 });
