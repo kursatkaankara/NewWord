@@ -556,6 +556,32 @@ export class DocContext {
     return { story: this.main, from: sel.from, to: sel.to, anchorIsStart: sel.anchor <= sel.head };
   }
 
+  /** Word-position cache of the last selection set by the object model (keeps positions exact). */
+  selCache: { story: Story; ws: number; we: number; from: number; to: number; ver: number } | null = null;
+
+  /** Select Word range [s, e) of a story. */
+  selectW(story: Story, s: number, e: number, anchorIsStart = true) {
+    const m = story.map;
+    s = Math.max(0, Math.min(s, m.length)); e = Math.max(s, Math.min(e, m.length));
+    const from = m.toPM(s, 'start');
+    const to = e === s ? from : Math.max(from, m.toPM(e, 'end'));
+    this.setSelection(story, from, to, anchorIsStart);
+    const cur = this.getSelection();
+    this.selCache = { story, ws: s, we: e, from: cur.from, to: cur.to, ver: story.version };
+  }
+
+  /** Current selection in Word positions. */
+  selW(): { story: Story; s: number; e: number; anchorIsStart: boolean } {
+    const cur = this.getSelection();
+    const c = this.selCache;
+    if (c && c.story === cur.story && c.from === cur.from && c.to === cur.to && c.ver === cur.story.version) {
+      return { story: cur.story, s: c.ws, e: c.we, anchorIsStart: cur.anchorIsStart };
+    }
+    const m = cur.story.map;
+    const s = m.fromPM(cur.from);
+    return { story: cur.story, s, e: Math.max(s, m.fromPM(cur.to)), anchorIsStart: cur.anchorIsStart };
+  }
+
   setSelection(story: Story, from: number, to: number, anchorIsStart = true) {
     if (story !== this.main) {
       if (!this.altSel || this.altSel.story !== story) this.altSel = { story, live: new LivePos(story, from, to), anchorIsStart };

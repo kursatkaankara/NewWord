@@ -1,3 +1,4 @@
+import { VbRuntimeError } from '../vba/values';
 /** Word / Office enumeration constants available to macros (keys are lower-case). */
 const C: Record<string, number> = {
   // WdUnits
@@ -238,3 +239,26 @@ export const WD_TO_UNDERLINE: Record<number, string> = Object.fromEntries(Object
 
 export const ALIGN_TO_WD: Record<string, number> = { left: 0, center: 1, right: 2, justify: 3, both: 3, distribute: 4 };
 export const WD_TO_ALIGN: Record<number, 'left' | 'center' | 'right' | 'justify'> = { 0: 'left', 1: 'center', 2: 'right', 3: 'justify', 4: 'justify', 5: 'justify', 7: 'justify', 8: 'justify', 9: 'justify' };
+
+/** Word run-time errors (number → message) raised by the object model. */
+const WD_ERRORS: Record<number, string> = {
+  4120: 'Bad parameter',
+  4198: 'Command failed',
+  4248: 'This command is not available because no document is open.',
+  4605: 'This method or property is not available because the object refers to a protected area of the document.',
+  5101: 'This bookmark does not exist.',
+  5174: "Sorry, we couldn't find your file. Was it moved, renamed, or deleted?",
+  5825: 'Object has been deleted.',
+  5828: 'Bookmark name is not valid.',
+  5834: 'Item with specified name does not exist.',
+  5843: 'One of the values passed to this method or property is out of range.',
+  5891: 'That property is not available on that object.',
+  5941: 'The requested member of the collection does not exist.',
+  5991: 'Cannot access individual rows in this collection because the table has vertically merged cells.',
+  5992: 'Cannot access individual columns in this collection because the table has mixed cell widths.',
+  6028: 'The range cannot be deleted.',
+  6124: 'You are not allowed to edit this selection because it is protected.',
+};
+export function wdError(n: number, msg?: string): VbRuntimeError {
+  return new VbRuntimeError(n, msg || WD_ERRORS[n] || 'Application-defined or object-defined error');
+}
