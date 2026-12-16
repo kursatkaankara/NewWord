@@ -51,6 +51,8 @@ export interface WordAppHost {
   exportPdf?(ctx: DocContext, path: string): void;
   fileDialog?(req: FileDialogRequest): string[] | null;
   confirmSave?(ctx: DocContext, name: string): SaveAnswer;
+  /** Ask for the password of an encrypted document (null = cancelled). */
+  askPassword?(fileName: string, wrong: boolean): string | null;
   /** A document was created/opened: the UI attaches a view (ctx.attachView) if it wants one. */
   documentOpened?(ctx: DocContext): void;
   documentClosed?(ctx: DocContext): void;
@@ -78,7 +80,7 @@ export interface WordAppHost {
 
 /** Pluggable document formats (the full set lives in formats/index.ts). */
 export interface FormatIO {
-  load(bytes: Uint8Array, path: string): WordDocument;
+  load(bytes: Uint8Array, path: string, opts?: { password?: string }): WordDocument;
   /** Encode a document; fmt is a WdSaveFormat number. */
   save(wd: WordDocument, fmt: number, encoding?: number | null): Uint8Array;
   /** WdSaveFormat implied by a document's source format. */
@@ -102,7 +104,7 @@ function dirName(p: string) { const i = Math.max(p.lastIndexOf('/'), p.lastIndex
 
 // ------------------------------------------------------------------ the controller
 
-export interface OpenOptions { readOnly?: boolean; visible?: boolean; fireEvents?: boolean; isNew?: boolean; template?: string | null }
+export interface OpenOptions { password?: string; readOnly?: boolean; visible?: boolean; fireEvents?: boolean; isNew?: boolean; template?: string | null }
 
 export class WordApp {
   /** Open documents, most recently opened first (the Documents collection order). */
@@ -169,13 +171,26 @@ export class WordApp {
     this.host.writeFile(this.resolve(path), data);
   }
   /** Parse a file into a document (used by Documents.Open, InsertFile, templates). */
-  loadDocumentFile(path: string): WordDocument {
+  loadDocumentFile(path: string, opts: { password?: string } = {}): WordDocument {
     const p = this.resolve(path);
     const bytes = this.readFile(p);
     let wd: WordDocument;
-    try { wd = this.io.load(bytes, p); } catch (e: any) {
-      if (e instanceof VbRuntimeError) throw e;
-      throw new VbRuntimeError(5792, `The file appears to be corrupted. (${e?.message ?? e})`);
+    let password = opts.password;
+    for (let attempt = 0; ; attempt++) {
+      try { wd = this.io.load(bytes, p, password != null ? { password } : undefined); break; } catch (e: any) {
+        if (e instanceof VbRuntimeError) throw e;
+        if (e?.name === 'PasswordRequiredError') {
+          // like Word: ask interactively when no (or a wrong) password was passed, up to 3 times
+          const asked = attempt < 3 && this.host.askPassword ? this.host.askPassword(baseName(p), !!e.wrongPassword) : null;
+          if (asked == null) {
+            if (e.wrongPassword || password != null) throw new VbRuntimeError(5408, 'The password is incorrect. Word cannot open the document.');
+            throw wdError(4198);
+          }
+          password = asked;
+          continue;
+        }
+        throw new VbRuntimeError(5792, `The file appears to be corrupted. (${e?.message ?? e})`);
+      }
     }
     wd.filePath = p;
     return wd;
@@ -202,7 +217,7 @@ export class WordApp {
     const p = this.resolve(path);
     const existing = this.docs.find((c) => c.wd.filePath && c.wd.filePath.toLowerCase() === p.toLowerCase());
     if (existing) { this.activate(existing); return existing; }
-    const wd = this.loadDocumentFile(p);
+    const wd = this.loadDocumentFile(p, { password: opts.password });
     return this.addDocument(wd, opts);
   }
 
@@ -260,9 +275,9 @@ export class WordApp {
     const doc = this.docObj(ctx);
     let target = path;
     if (!target) {
-      target = wd.filePath;
+      target = wd.sourceFormat === 'pdf' ? null : wd.filePath;
       if (!target) {
-        const picked = this.host.fileDialog?.({ kind: 'save', initial: doc.name + '.docx', title: this.lang === 'tr' ? 'Farklı Kaydet' : 'Save As' });
+        const picked = this.host.fileDialog?.({ kind: 'save', initial: doc.name.replace(/\.[^.]+$/, '') + '.docx', title: this.lang === 'tr' ? 'Farklı Kaydet' : 'Save As' });
         if (!picked || !picked.length) throw wdError(4198);
         target = picked[0];
         if (fmt === null) fmt = formatFromExtension(target) ?? 12;
@@ -595,11 +610,11 @@ defineMembers(DocumentsObj, {
   Open: method(['FileName', 'ConfirmConversions', 'ReadOnly', 'AddToRecentFiles', 'PasswordDocument', 'PasswordTemplate', 'Revert', 'WritePasswordDocument', 'WritePasswordTemplate', 'Format', 'Encoding', 'Visible', 'OpenAndRepair', 'DocumentDirection', 'NoEncodingDialog', 'XMLTransform'], function (this: DocumentsObj, a) {
     const path = str(a, 0);
     if (!path) throw wdError(5174);
-    const ctx = this.app.openDocument(path, { readOnly: a.has(2) ? toBool(a.get(2)) : false, visible: a.has(11) ? toBool(a.get(11)) : true });
+    const ctx = this.app.openDocument(path, { readOnly: a.has(2) ? toBool(a.get(2)) : false, visible: a.has(11) ? toBool(a.get(11)) : true, password: a.has(4) && str(a, 4) !== '' ? str(a, 4) : undefined });
     return ctx.om;
   }),
   OpenNoRepairDialog: method(['FileName', 'ConfirmConversions', 'ReadOnly', 'AddToRecentFiles', 'PasswordDocument', 'PasswordTemplate', 'Revert', 'WritePasswordDocument', 'WritePasswordTemplate', 'Format', 'Encoding', 'Visible'], function (this: DocumentsObj, a) {
-    return this.app.openDocument(str(a, 0), { readOnly: a.has(2) ? toBool(a.get(2)) : false, visible: a.has(11) ? toBool(a.get(11)) : true }).om;
+    return this.app.openDocument(str(a, 0), { readOnly: a.has(2) ? toBool(a.get(2)) : false, visible: a.has(11) ? toBool(a.get(11)) : true, password: a.has(4) && str(a, 4) !== '' ? str(a, 4) : undefined }).om;
   }),
   Close: method(['SaveChanges', 'OriginalFormat', 'RouteDocument'], function (this: DocumentsObj, a) {
     const sc = a.has(0) ? toNumber(a.get(0)) : -2;

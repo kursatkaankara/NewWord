@@ -54,6 +54,7 @@ export function flatOpcToFiles(text: string): ZipFiles {
 export function readFlatOpc(bytes: Uint8Array | string): WordDocument {
   const text = typeof bytes === 'string' ? bytes : fromUtf8(bytes);
   const wd = readDocxFiles(flatOpcToFiles(text));
+  (wd as any).flatFlavor = wd.sourceFormat; // docx / docm / dotx / dotm by the main part's content type
   wd.sourceFormat = 'xml';
   (wd as any).xmlFlavor = 'flat';
   return wd;

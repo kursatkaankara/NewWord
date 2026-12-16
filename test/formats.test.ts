@@ -8,7 +8,10 @@ import { readRtf, writeRtf } from '../src/core/formats/rtf';
 import { readHtml, writeHtml, readMht, writeMht, parseHtml } from '../src/core/formats/html';
 import { DocBuilder, schema } from '../src/core/formats/builder';
 import { readOdt, writeOdt } from '../src/core/formats/odt';
-import { unzipSync } from 'fflate';
+import { unzipSync, zipSync } from 'fflate';
+import { detectFormat, loadDocument, loadDocumentAsync, saveDocument, formatOfDocument, allFormatsIO, DEFAULT_EXTENSION } from '../src/core/formats/index';
+import { readPdf } from '../src/core/formats/pdf';
+import { WordApp } from '../src/core/om/app';
 import { ListCounter } from '../src/core/model/numbering';
 import { readDoc, writeDoc } from '../src/core/formats/doc';
 import { decryptOoxml, PasswordRequiredError } from '../src/core/formats/crypto';
@@ -462,5 +465,131 @@ describe('encrypted OOXML', () => {
   it('decrypts agile encryption (AES-256, SHA-512)', () => {
     checkSample(readDocx(open('encrypted-agile.docx', 'gizli')));
     expect(() => open('encrypted-agile.docx', 'yanlış')).toThrow(PasswordRequiredError);
+  });
+});
+
+describe('format detection and FormatIO', () => {
+  const fx = (n: string) => new Uint8Array(readFileSync(FX + n));
+  it('detects every format by content', () => {
+    expect(detectFormat(fx('sample.docx'))).toBe('docx');
+    expect(detectFormat(fx('sample.doc'))).toBe('doc');
+    expect(detectFormat(fx('sample.rtf'))).toBe('rtf');
+    expect(detectFormat(fx('sample.odt'))).toBe('odt');
+    expect(detectFormat(fx('sample.fodt'))).toBe('fodt');
+    expect(detectFormat(fx('sample.html'))).toBe('html');
+    expect(detectFormat(fx('sample2003.xml'))).toBe('xml2003');
+    expect(detectFormat(fx('sample.pdf'))).toBe('pdf');
+    expect(detectFormat(fx('encrypted-agile.docx'))).toBe('encrypted');
+    expect(detectFormat(fx('encrypted-rc4.doc'))).toBe('doc');
+    const wd = readDocx(fx('sample.docx'));
+    expect(detectFormat(saveDocument(wd, 19))).toBe('flatopc');
+    expect(detectFormat(saveDocument(wd, 9))).toBe('mht');
+    expect(detectFormat(saveDocument(wd, 7))).toBe('txt');
+    // an RTF file named .doc (what we write for .doc) is still RTF
+    expect(detectFormat(saveDocument(wd, 0), 'x.doc')).toBe('rtf');
+    expect(detectFormat(new TextEncoder().encode('just text'), 'a.txt')).toBe('txt');
+  });
+  it('round-trips the sample through every writable format', () => {
+    const wd = readDocx(fx('sample.docx'));
+    for (const fmt of [0, 1, 2, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 23, 24]) {
+      const bytes = saveDocument(wd, fmt);
+      const back = loadDocument(bytes, 'x.' + DEFAULT_EXTENSION[fmt]);
+      const text = plainText(back);
+      expect(text, `format ${fmt}`).toContain('Normal metin');
+      expect(text, `format ${fmt}`).toContain('Türkçe karakterler: ğüşıöçĞÜŞİÖÇ');
+      if (![2, 7].includes(fmt)) expect(dump(back).some((l) => l.includes('{B:kalın')), `format ${fmt}`).toBe(true);
+    }
+    expect(formatOfDocument(loadDocument(saveDocument(wd, 13)))).toBe(13);
+    expect(formatOfDocument(loadDocument(saveDocument(wd, 20)))).toBe(20);
+    expect(formatOfDocument(loadDocument(saveDocument(wd, 23)))).toBe(23);
+  });
+  it('opens strict Open XML packages', () => {
+    const files = unzipSync(fx('sample.docx'));
+    const strict: Record<string, Uint8Array> = {};
+    for (const [n, d] of Object.entries(files)) {
+      strict[n] = /\.(xml|rels)$/.test(n) ? new TextEncoder().encode(new TextDecoder().decode(d)
+        .replace(/http:\/\/schemas\.openxmlformats\.org\/wordprocessingml\/2006\/main/g, 'http://purl.oclc.org/ooxml/wordprocessingml/main')
+        .replace(/http:\/\/schemas\.openxmlformats\.org\/officeDocument\/2006\/relationships/g, 'http://purl.oclc.org/ooxml/officeDocument/relationships')) : d;
+    }
+    checkSample(loadDocument(zipSync(strict), 'strict.docx'));
+  });
+  it('asks for passwords, also when a macro opens an encrypted file', () => {
+    expect(() => loadDocument(fx('encrypted-agile.docx'))).toThrow(PasswordRequiredError);
+    checkSample(loadDocument(fx('encrypted-agile.docx'), null, { password: 'gizli' }));
+    checkSample(loadDocument(fx('encrypted-standard.docx'), null, { password: 'gizli' }));
+    const asked: string[] = [];
+    const host = {
+      msgBox: () => 1, inputBox: () => '',
+      readFile: (p: string) => new Uint8Array(readFileSync(p)), fileExists: () => true,
+      askPassword: (name: string, wrong: boolean) => { asked.push(name + (wrong ? ':wrong' : '')); return asked.length === 1 ? 'yanlış' : 'gizli'; },
+      debugPrint: () => {},
+    };
+    const app = new WordApp(host, { lang: 'en', io: allFormatsIO });
+    const out: string[] = [];
+    (app.host as any).debugPrint = (t: string) => out.push(t.trim());
+    const wd = new WordDocument();
+    wd.vba = { name: 'Project', modules: [{ name: 'Module1', type: 'standard', code: `
+Sub Test()
+  Dim d As Document
+  Set d = Documents.Open("${FX}encrypted-rc4.doc", PasswordDocument:="gizli")
+  Debug.Print d.Paragraphs.Count > 3
+  Set d = Documents.Open("${FX}encrypted-agile.docx")
+  Debug.Print InStr(d.Content.Text, "Normal metin") > 0
+  On Error Resume Next
+  Set d = Documents.Open("${FX}encrypted-standard.docx", PasswordDocument:="yanlış")
+  Debug.Print Err.Number
+End Sub` }], raw: null, dirty: true };
+    app.addDocument(wd, { fireEvents: false });
+    (app.host as any).askPassword = (name: string, wrong: boolean) => { asked.push(name + (wrong ? ':wrong' : '')); return asked.length === 1 ? 'yanlış' : asked.length === 2 ? 'gizli' : null; };
+    app.runMacro('Test');
+    expect(out).toEqual(['True', 'True', '5408']);
+    expect(asked).toEqual(['encrypted-agile.docx', 'encrypted-agile.docx:wrong', 'encrypted-standard.docx:wrong']);
+  });
+});
+
+describe('PDF', () => {
+  const fx = (n: string) => new Uint8Array(readFileSync(FX + n));
+  it('reflows a PDF into paragraphs, headings, lists, a table, header and footer', async () => {
+    const wd = await loadDocumentAsync(fx('sample.pdf'), 'sample.pdf');
+    const d = dump(wd);
+    expect(wd.sourceFormat).toBe('pdf');
+    expect(d[0]).toMatch(/^\[@Heading\d\] \{B:Başlık Bir\}$/);
+    expect(d).toContain('Normal metin {B:kalın }ve {I:italik }ve kırmızı. Türkçe karakterler: ğüşıöçĞÜŞİÖÇ.');
+    expect(d).toContain('[^center] Ortalanmış paragraf');
+    expect(d.filter((l) => /^\[#\d+\.0\] (Birinci|İkinci|Üçüncü) madde$/.test(l))).toHaveLength(3);
+    expect(d.filter((l) => /^\[#\d+\.0\] (Bir|İki)$/.test(l))).toHaveLength(2);
+    expect(d).toContain('  |1|2| H23');
+    const second = wd.doc.content.content.find((n) => n.textContent === 'İkinci sayfa metni.');
+    expect(second?.attrs.pageBreakBefore).toBe(true);
+    expect(dump(wd, wd.headers.default!)).toEqual(['Üst bilgi metni']);
+    expect(dump(wd, wd.footers.default!)).toEqual(['Alt bilgi metni']);
+    let red = false;
+    wd.doc.descendants((n) => { if (n.isText && n.text === 'kırmızı' && n.marks.some((m) => m.type.name === 'color' && m.attrs.val === 'FF0000')) red = true; });
+    expect(red).toBe(true);
+    expect(wd.props.title).toBe('Test Belgesi');
+    expect(wd.section.pageWidth).toBe(12240);
+    // a converted PDF is saved as a Word document
+    expect(formatOfDocument(wd)).toBe(12);
+    checkSample(readDocx(writeDocx(wd)), { lists: false, bookmarks: false, headers: false, bold: true });
+  });
+  it('joins paragraphs across pages and turns page numbers into PAGE fields', async () => {
+    const wd = await readPdf(fx('multipage.pdf'));
+    const d = dump(wd);
+    const body = d.filter((l) => l.includes('Bu paragraf'));
+    expect(body).toHaveLength(14);
+    expect(body.every((l) => l.startsWith('[^justify] '))).toBe(true);
+    expect(d.filter((l) => l.includes('<IMG>'))).toEqual(['[^center] <IMG>']);
+    expect(dump(wd, wd.footers.default!)).toEqual(['[^center] <F:PAGE=1>']);
+    expect(dump(wd, wd.headers.default!)).toEqual(['Rapor Başlığı']);
+    let img: any = null;
+    wd.doc.descendants((n) => { if (n.type.name === 'image') img = n.attrs; });
+    expect(img.src).toMatch(/^data:image\/png;base64,/);
+    expect(Math.round(img.width)).toBe(144);
+  });
+  it('opens password protected PDFs', async () => {
+    await expect(loadDocumentAsync(fx('encrypted.pdf'))).rejects.toThrow(PasswordRequiredError);
+    await expect(loadDocumentAsync(fx('encrypted.pdf'), null, { password: 'yanlış' })).rejects.toMatchObject({ wrongPassword: true });
+    const wd = await loadDocumentAsync(fx('encrypted.pdf'), null, { password: 'gizli' });
+    expect(plainText(wd)).toContain('Ortalanmış paragraf');
   });
 });
