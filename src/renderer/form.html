@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' data: blob:; img-src data: blob: file:">
+  <title></title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #f0f0f0; font: 8pt Tahoma, "Segoe UI", Geneva, Verdana, sans-serif; color: #000; user-select: none; -webkit-font-smoothing: antialiased; }
+    #form { position: relative; width: 100%; height: 100%; overflow: hidden; }
+    .c { position: absolute; margin: 0; overflow: hidden; font: inherit; color: inherit; }
+    .c.disabled { color: #a0a0a0 !important; }
+    .lbl { white-space: pre-wrap; word-wrap: break-word; line-height: 1.2; }
+    .lbl.nowrap { white-space: pre; }
+    .btn { background: #e1e1e1; border: 1px solid #adadad; display: flex; align-items: center; justify-content: center; text-align: center; padding: 0 2px; white-space: pre-wrap; line-height: 1.15; }
+    .btn:hover:not(.disabled) { background: #e5f1fb; border-color: #0078d7; }
+    .btn:active:not(.disabled), .btn.pressed { background: #cce4f7; border-color: #005499; }
+    .btn.default { border: 2px solid #0078d7; }
+    .btn:focus { outline: 1px dotted #000; outline-offset: -4px; }
+    .btn img { max-width: 100%; max-height: 100%; }
+    .txt { border: 1px solid #7a7a7a; background: #fff; padding: 1px 3px; outline: none; resize: none; user-select: text; font: inherit; }
+    .txt:focus { border-color: #0078d7; }
+    textarea.txt { white-space: pre-wrap; overflow-y: auto; }
+    textarea.txt.nowrap { white-space: pre; overflow-x: auto; }
+    .txt[readonly] { background: #fff; }
+    .txt:disabled { background: #f0f0f0; color: #a0a0a0; }
+    .lst { border: 1px solid #7a7a7a; background: #fff; overflow-y: auto; outline: none; }
+    .lst:focus { border-color: #0078d7; }
+    .row { display: flex; white-space: nowrap; padding: 0 2px; line-height: 1.35; cursor: default; }
+    .row > span { flex: 1; overflow: hidden; text-overflow: clip; padding-right: 4px; }
+    .row.sel { background: #0078d7; color: #fff; }
+    .lst:not(:focus) .row.sel { background: #cde8ff; color: #000; }
+    .row input { margin: 2px 4px 0 0; }
+    .cmb { display: flex; border: 1px solid #7a7a7a; background: #fff; }
+    .cmb:focus-within { border-color: #0078d7; }
+    .cmb input, .cmb select { flex: 1; min-width: 0; border: none; outline: none; padding: 0 3px; font: inherit; background: transparent; user-select: text; }
+    .cmb select { -webkit-appearance: menulist; appearance: auto; padding: 0; }
+    .chk { display: flex; align-items: center; gap: 4px; white-space: pre-wrap; line-height: 1.15; }
+    .chk input { margin: 0; flex: none; width: 13px; height: 13px; }
+    .chk.right { flex-direction: row-reverse; justify-content: flex-end; }
+    .tgl { background: #e1e1e1; border: 1px solid #adadad; display: flex; align-items: center; justify-content: center; white-space: pre-wrap; }
+    .tgl.on { background: #cce4f7; border-color: #005499; box-shadow: inset 1px 1px 2px rgba(0,0,0,.25); }
+    .frame { border: 1px solid #d5dfe5; border-radius: 2px; overflow: visible; }
+    .frame > .cap { position: absolute; left: 6px; top: -0.7em; padding: 0 2px; background: inherit; white-space: nowrap; }
+    .frame > .inner, .page-inner { position: absolute; inset: 0; overflow: hidden; }
+    .mp { overflow: visible; }
+    .tabs { position: absolute; left: 0; right: 0; top: 0; height: 20px; display: flex; gap: 0; padding-left: 2px; }
+    .tab { border: 1px solid #adadad; border-bottom: none; background: #f0f0f0; padding: 2px 8px 0; margin-top: 2px; cursor: default; white-space: nowrap; }
+    .tab.on { background: #fff; margin-top: 0; height: 21px; position: relative; z-index: 1; }
+    .mp-body { position: absolute; left: 0; right: 0; top: 20px; bottom: 0; border: 1px solid #adadad; background: #fff; }
+    .sb { display: flex; background: #f0f0f0; border: 1px solid #e3e3e3; }
+    .sb input { flex: 1; margin: 0; }
+    .sb.v { flex-direction: column; }
+    .sb.v input { writing-mode: vertical-lr; direction: rtl; }
+    .sb button, .spin button { flex: none; border: 1px solid #adadad; background: #e1e1e1; padding: 0; font-size: 7px; line-height: 1; display: grid; place-items: center; }
+    .sb button:active, .spin button:active { background: #cce4f7; }
+    .spin { display: flex; flex-direction: column; }
+    .spin.h { flex-direction: row-reverse; }
+    .spin button { flex: 1; }
+    .img { background-repeat: no-repeat; background-position: center; }
+    .fx-raised { border: 1px solid; border-color: #fff #696969 #696969 #fff; }
+    .fx-sunken { border: 1px solid; border-color: #696969 #fff #fff #696969; }
+    .fx-etched { border: 2px groove #fff; }
+    .fx-bump { border: 2px ridge #fff; }
+    .bordered { border: 1px solid #000; }
+  </style>
+</head>
+<body>
+  <div id="form"></div>
+  <script src="form.js"></script>
+</body>
+</html>

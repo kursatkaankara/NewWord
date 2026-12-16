@@ -462,6 +462,8 @@ export class DocContext {
   get state(): EditorState { return this.view ? this.view.state : this.headlessState; }
 
   attachView(view: ViewLike | null) {
+    // detaching keeps the view's latest state (plugins included) for headless edits
+    if (!view && this.view) this.headlessState = this.view.state;
     if (view) this.headlessState = view.state;
     this.view = view;
   }

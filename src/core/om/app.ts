@@ -68,6 +68,8 @@ export interface WordAppHost {
   showUserForm?(form: UserFormBase, modal: boolean): void;
   hideUserForm?(form: UserFormBase): void;
   checkInterrupt?(): boolean;
+  /** A macro started (true) or the outermost macro finished (false). */
+  macroStateChanged?(running: boolean): void;
   beep?(): void;
   sleep?(ms: number): void;
   shell?(cmd: string, style: number): number;
@@ -212,6 +214,7 @@ export class WordApp {
     this.zorder.unshift(ctx);
     this.active = ctx;
     this.host.documentOpened?.(ctx);
+    if (ctx.visible) this.host.documentActivated?.(ctx);
     if (opts.fireEvents !== false) this.fireDocumentEvent(ctx, opts.isNew ? 'New' : 'Open');
     return ctx;
   }
@@ -340,6 +343,87 @@ export class WordApp {
   invalidateMacros(ctx?: DocContext) {
     if (!ctx) this.interps.clear();
     else this.interps.delete(ctx);
+  }
+
+  /** The user's answer from the macro security bar ("Enable Content"). */
+  setMacrosAllowed(ctx: DocContext, allowed: boolean) { this.macroAllowed.set(ctx, allowed); }
+  macroDecision(ctx: DocContext): boolean | undefined { return this.macroAllowed.get(ctx); }
+
+  /**
+   * Run one line typed in the Immediate window (statements, or "? expr" to print a value).
+   * Like the VBE, the line runs in the context of the document's project.
+   */
+  runImmediate(ctx: DocContext | null, line: string): void {
+    const src = line.trim();
+    if (!src) return;
+    const body = src.startsWith('?') ? `Debug.Print ${src.slice(1)}` : /^print\s/i.test(src) ? `Debug.Print ${src.slice(6)}` : src;
+    const c = ctx ?? this.active;
+    if (!c) throw new MacroError({ number: 0, description: this.lang === 'tr' ? 'Açık belge yok.' : 'No document is open.', module: '', proc: '', line: 0 });
+    const interp = this.interpreterFor(c);
+    const name = '__Immediate__';
+    interp.removeModules((m) => m.name === name);
+    const mod = interp.addModule(name, 'standard', `Sub ImmediateLine()\n${body.replace(/:\s*$/, '')}\nEnd Sub\n`, 'Immediate');
+    try {
+      if (mod.compileError) throw new MacroError({ ...mod.compileError, line: 0 });
+      const p = mod.findProc('immediateline')!;
+      this.runIn(interp, c, () => interp.runProc(mod, p, []));
+    } finally {
+      interp.removeModules((m) => m.name === name);
+    }
+  }
+
+  /** The VBA project that holds a document's code (created on demand for new modules). */
+  ensureProject(wd: WordDocument): NonNullable<WordDocument['vba']> {
+    if (!wd.vba) wd.vba = { name: 'Project', modules: [{ name: 'ThisDocument', type: 'document', code: 'Attribute VB_Name = "ThisDocument"\r\n' }], raw: null, dirty: true };
+    return wd.vba;
+  }
+
+  /** Replace the code of a module edited in the Visual Basic Editor. */
+  updateModuleCode(wd: WordDocument, moduleName: string, code: string) {
+    const vba = this.ensureProject(wd);
+    const m = vba.modules.find((x) => x.name.toLowerCase() === moduleName.toLowerCase());
+    if (!m) throw wdError(5941);
+    if (m.code === code) return;
+    m.code = code;
+    vba.dirty = true;
+    this.afterProjectChange(wd);
+  }
+
+  addModule(wd: WordDocument, type: 'standard' | 'class', name?: string): string {
+    const vba = this.ensureProject(wd);
+    const base = type === 'class' ? 'Class' : 'Module';
+    let n = name;
+    if (!n) { let i = 1; while (vba.modules.some((m) => m.name.toLowerCase() === (base + i).toLowerCase())) i++; n = base + i; }
+    const header = type === 'class'
+      ? `Attribute VB_Name = "${n}"\r\nAttribute VB_GlobalNameSpace = False\r\nAttribute VB_Creatable = False\r\nAttribute VB_PredeclaredId = False\r\nAttribute VB_Exposed = False\r\n`
+      : `Attribute VB_Name = "${n}"\r\n`;
+    vba.modules.push({ name: n, type, code: header });
+    vba.dirty = true;
+    this.afterProjectChange(wd);
+    return n;
+  }
+
+  removeModule(wd: WordDocument, name: string) {
+    const vba = wd.vba;
+    if (!vba) return;
+    vba.modules = vba.modules.filter((m) => m.name.toLowerCase() !== name.toLowerCase() || m.type === 'document');
+    vba.dirty = true;
+    this.afterProjectChange(wd);
+  }
+
+  private afterProjectChange(wd: WordDocument) {
+    // every interpreter that loaded this project (documents, Normal, templates) starts again
+    if (wd === this.normal) { this.interps.clear(); this.host.saveNormal?.(wd); return; }
+    for (const c of this.docs) {
+      if (c.wd === wd) {
+        this.interps.delete(c);
+        // code the user writes in the editor runs (the security decision is made when a file is opened)
+        if (!this.macroAllowed.has(c)) this.macroAllowed.set(c, true);
+        c.saved = false;
+        this.host.windowChanged?.(c);
+      }
+      else if (c.wd.attachedTemplate && wd.filePath && c.wd.attachedTemplate.toLowerCase() === wd.filePath.toLowerCase()) this.interps.delete(c);
+    }
   }
 
   private attachedTemplateDoc(ctx: DocContext): WordDocument | null {
@@ -472,9 +556,11 @@ export class WordApp {
     return this.runIn(interp, ctx, () => interp.run(name, args));
   }
 
-  private runIn(interp: VbaInterpreter, ctx: DocContext, fn: () => any): any {
+  /** Run code of a VBA project (the outermost call tells the host a macro is running). */
+  runIn(interp: VbaInterpreter, ctx: DocContext, fn: () => any): any {
     const nested = this.runStack.length > 0;
     this.runStack.push({ interp, ctx });
+    if (!nested) this.host.macroStateChanged?.(true);
     try {
       return fn();
     } catch (e: any) {
@@ -484,6 +570,7 @@ export class WordApp {
       this.runStack.pop();
       if (!nested) {
         this.screenUpdating = true;
+        this.host.macroStateChanged?.(false);
         this.host.refresh?.();
       }
     }
@@ -521,7 +608,13 @@ export class WordApp {
   }
 
   listMacros(ctx: DocContext | null): { module: string; name: string; project: string }[] {
-    if (!ctx) return [];
+    if (!ctx) {
+      // no document open: the macros of the Normal template
+      if (!this.normal?.vba) return [];
+      const interp = new VbaInterpreter(this.macroHost(new DocContext(this.normal)), {});
+      for (const m of this.normal.vba.modules) interp.addModule(m.name, m.type, m.code, this.normal.vba.name || 'Normal');
+      return interp.listMacros();
+    }
     try { return this.interpreterFor(ctx).listMacros(); } catch { return []; }
   }
 
