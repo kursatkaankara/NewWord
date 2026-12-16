@@ -178,11 +178,6 @@
         "ext": "pdf",
         "name": "PDF",
         "role": "Viewer"
-      },
-      {
-        "ext": "wps",
-        "name": "Works Document",
-        "role": "Viewer"
       }
     ],
     "publish": null
