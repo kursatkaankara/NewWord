@@ -19,10 +19,15 @@ export function fmtMarks(f: RunFmt): readonly Mark[] {
   return m;
 }
 
-export interface CellAttrs { colspan?: number; rowspan?: number; widthTw?: number | null; background?: string | null; valign?: string | null }
+export interface CellAttrs {
+  colspan?: number; rowspan?: number; widthTw?: number | null; background?: string | null; valign?: string | null;
+  /** Word-style merges (RTF/DOC): resolved into colspan/rowspan when the table ends. */
+  vmerge?: 'restart' | 'continue' | null; hmerge?: 'restart' | 'continue' | null;
+}
 
 interface Container { blocks: PMNode[]; cell?: CellAttrs }
-interface TableCtx { attrs: any; rows: PMNode[]; cells: PMNode[] | null; depth: number }
+interface RawCell { attrs: CellAttrs; content: PMNode[] }
+interface TableCtx { attrs: any; rows: RawCell[][]; cells: RawCell[] | null; depth: number }
 
 export class DocBuilder {
   private stack: Container[] = [{ blocks: [] }];
@@ -83,50 +88,67 @@ export class DocBuilder {
   }
 
   get tableDepth(): number { return this.tables.length; }
-  get inCell(): boolean { return this.stack.length > 1 && !!this.top.cell; }
+  /** Inside a cell of the innermost open table? */
+  get inCell(): boolean {
+    const t = this.tables[this.tables.length - 1];
+    return !!t && this.stack.length === t.depth + 1 && !!this.top.cell;
+  }
+  /** Is a row of the innermost table open? */
+  get rowOpen(): boolean { const t = this.tables[this.tables.length - 1]; return !!t && !!t.cells; }
 
   startTable(attrs: any = {}) {
     if (this.hasInline) this.endPara();
     this.tables.push({ attrs, rows: [], cells: null, depth: this.stack.length });
   }
   startRow() {
+    if (!this.tables.length) this.startTable();
     const t = this.tables[this.tables.length - 1];
-    if (!t) this.startTable();
-    const tt = this.tables[this.tables.length - 1];
-    if (tt.cells) this.endRow();
-    tt.cells = [];
+    if (t.cells) this.endRow();
+    t.cells = [];
   }
   startCell(attrs: CellAttrs = {}) {
     const t = this.tables[this.tables.length - 1];
     if (!t || !t.cells) this.startRow();
+    else if (this.inCell) this.endCell();
     this.stack.push({ blocks: [], cell: attrs });
   }
   endCell() {
+    // close tables opened inside this cell
+    while (this.tables.length && this.tables[this.tables.length - 1].depth === this.stack.length && this.stack.length > 1) this.endTable();
     if (!this.inCell) return;
     if (this.hasInline || !this.top.blocks.length) this.endPara();
     const c = this.stack.pop()!;
     const t = this.tables[this.tables.length - 1];
-    const a = c.cell!;
-    const colspan = Math.max(1, a.colspan || 1);
-    const cell = schema.nodes.table_cell.create({
-      colspan, rowspan: Math.max(1, a.rowspan || 1), colwidth: a.widthTw ? Array(colspan).fill(Math.round(a.widthTw / 15 / colspan)) : null,
-      background: a.background ?? null, valign: a.valign ?? null, widthTw: a.widthTw ?? null,
-    }, normalizeCellBlocks(c.blocks));
-    t.cells!.push(cell);
+    t.cells!.push({ attrs: c.cell!, content: normalizeCellBlocks(c.blocks) });
   }
-  endRow() {
+  /** End the row; `cellAttrs` (by cell index) override attributes given when the cells started. */
+  endRow(cellAttrs?: CellAttrs[]) {
     const t = this.tables[this.tables.length - 1];
     if (!t) return;
-    while (this.inCell && this.stack.length > t.depth) this.endCell();
-    if (t.cells && t.cells.length) t.rows.push(schema.nodes.table_row.create(null, t.cells));
+    if (this.inCell) this.endCell();
+    if (t.cells && t.cells.length) {
+      if (cellAttrs) t.cells.forEach((c, i) => { if (cellAttrs[i]) c.attrs = { ...c.attrs, ...cellAttrs[i] }; });
+      t.rows.push(t.cells);
+    }
     t.cells = null;
   }
   endTable() {
     const t = this.tables[this.tables.length - 1];
     if (!t) return;
-    this.endRow();
+    if (t.cells) this.endRow();
     this.tables.pop();
-    if (t.rows.length) this.top.blocks.push(schema.nodes.table.create({ borders: true, ...t.attrs }, t.rows));
+    const rows = resolveMerges(t.rows);
+    if (rows.length) this.top.blocks.push(schema.nodes.table.create({ borders: true, ...t.attrs }, rows));
+  }
+
+  /** Set attributes on the last finished paragraph of the current container (e.g. a section break). */
+  patchLastParagraph(attrs: Partial<ParaAttrs>): boolean {
+    const b = this.top.blocks;
+    for (let i = b.length - 1; i >= 0; i--) {
+      if (b[i].type.name === 'paragraph') { b[i] = b[i].type.create({ ...b[i].attrs, ...attrs }, b[i].content, b[i].marks); return true; }
+      break;
+    }
+    return false;
   }
 
   finish(): PMNode {
@@ -136,6 +158,47 @@ export class DocBuilder {
     if (!blocks.length || blocks[blocks.length - 1].type.name !== 'paragraph') blocks.push(schema.node('paragraph'));
     return schema.node('doc', null, blocks);
   }
+}
+
+/** Turn raw rows (with Word-style merge flags) into table_row nodes with colspan/rowspan. */
+function resolveMerges(rows: RawCell[][]): PMNode[] {
+  interface Out { attrs: CellAttrs; content: PMNode[]; colspan: number; rowspan: number; col: number }
+  const outRows: Out[][] = [];
+  const openByCol = new Map<number, Out>();
+  for (const row of rows) {
+    const out: Out[] = [];
+    let col = 0;
+    for (const c of row) {
+      const a = c.attrs;
+      const span = Math.max(1, a.colspan || 1);
+      if (a.hmerge === 'continue' && out.length) {
+        const prev = out[out.length - 1];
+        prev.colspan += span;
+        if (prev.attrs.widthTw && a.widthTw) prev.attrs = { ...prev.attrs, widthTw: prev.attrs.widthTw + a.widthTw };
+        col += span;
+        continue;
+      }
+      if (a.vmerge === 'continue' && openByCol.has(col)) {
+        openByCol.get(col)!.rowspan += 1;
+        col += span;
+        continue;
+      }
+      const o: Out = { attrs: a, content: c.content, colspan: span, rowspan: Math.max(1, a.rowspan || 1), col };
+      if (a.vmerge === 'restart') openByCol.set(col, o);
+      else openByCol.delete(col);
+      out.push(o);
+      col += span;
+    }
+    if (out.length) outRows.push(out);
+  }
+  return outRows.map((r) => schema.nodes.table_row.create(null, r.map((o) => {
+    const a = o.attrs;
+    return schema.nodes.table_cell.create({
+      colspan: o.colspan, rowspan: o.rowspan,
+      colwidth: a.widthTw ? Array(o.colspan).fill(Math.max(1, Math.round(a.widthTw / 15 / o.colspan))) : null,
+      background: a.background ?? null, valign: a.valign ?? null, widthTw: a.widthTw ?? null,
+    }, o.content);
+  })));
 }
 
 function normalizeCellBlocks(blocks: PMNode[]): PMNode[] {

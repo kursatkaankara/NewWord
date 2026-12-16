@@ -4,6 +4,7 @@ import { readDocx } from '../src/core/formats/docx/reader';
 import { readTxt, writeTxt, plainText } from '../src/core/formats/txt';
 import { readWordXml, writeFlatOpc, writeWord2003Xml, readFlatOpc } from '../src/core/formats/wordml';
 import { decodeTextFile, encodeText } from '../src/core/formats/builder';
+import { readRtf, writeRtf } from '../src/core/formats/rtf';
 import { WordDocument } from '../src/core/model/document';
 import { dump } from './helpers/dump';
 
@@ -109,5 +110,59 @@ describe('Word XML', () => {
     const wd = readDocx(readFileSync(FX + 'poi/SimpleMacro.docm'));
     const back = readFlatOpc(writeFlatOpc(wd, 'docm'));
     expect(back.vba?.modules.map((m) => m.name)).toEqual(wd.vba?.modules.map((m) => m.name));
+  });
+});
+
+describe('RTF', () => {
+  it('reads RTF written by LibreOffice', () => {
+    const wd = readRtf(readFileSync(FX + 'sample.rtf'));
+    checkSample(wd);
+    expect(wd.variables.get('Musteri')).toBe('ACME');
+    let red = '';
+    wd.doc.descendants((n) => { if (n.isText && n.marks.some((m) => m.type.name === 'color' && m.attrs.val === 'FF0000')) red += n.text; });
+    expect(red).toBe('kırmızı');
+    expect(dump(wd)).toContain('[@Normal ^center] Ortalanmış paragraf');
+    expect(wd.styles.get('Heading1')?.rPr.bold).toBe(true);
+  });
+  it('round-trips DOCX content through RTF', () => {
+    const wd = readDocx(readFileSync(FX + 'sample.docx'));
+    const bytes = writeRtf(wd);
+    writeFileSync(OUT + 'sample-out.rtf', bytes);
+    const back = readRtf(bytes);
+    checkSample(back);
+    expect(back.variables.get('Musteri')).toBe('ACME');
+    const strip = (l: string[]) => l.map((x) => x.replace(/\[[^\]]*\] /, ''));
+    expect(strip(dump(back))).toEqual(strip(dump(wd)));
+    expect(dump(back)[4]).toMatch(/^\[@ListBullet #\d+\.0\] Birinci madde$/);
+  });
+  it('handles merged cells, nested tables, fields, notes and pictures', () => {
+    const rtf = String.raw`{\rtf1\ansi\ansicpg1254\deff0{\fonttbl{\f0\froman\fcharset162 Times New Roman;}{\f1\fnil\fcharset2 Symbol;}}
+{\colortbl;\red255\green0\blue0;}
+\pard Sat\'fdr {\field{\*\fldinst { HYPERLINK "https://example.com" }}{\fldrslt {\ul\cf1 link}}} ve {\field{\*\fldinst DOCVARIABLE x}{\fldrslt de\'f0er}} son.\par
+\trowd\clvmgf\cellx2000\cellx4000\pard\intbl A\cell B\cell\row
+\trowd\clvmrg\cellx2000\cellx4000\pard\intbl\cell C\par
+\pard\intbl\itap2 N1\nestcell N2\nestcell{\*\nesttableprops\trowd\cellx1000\cellx2000\nestrow}{\nonesttables\par}
+\pard\intbl\itap1 after\cell\row
+\pard Not{\super\chftn}{\footnote\pard\plain{\super\chftn} Dipnot metni.}\par
+{\pict\pngblip\picwgoal200\pichgoal100 89504e470d0a1a0a0000000d4948445200000001000000010806000000}\par
+\pard\ls1 {\listtext \'b7\tab}madde\par}`;
+    const wd = readRtf(new TextEncoder().encode(rtf));
+    const lines = dump(wd);
+    expect(lines[0]).toBe('[@Normal] Satır {L:link} ve <F:DOCVARIABLE=değer> son.');
+    const t = wd.doc.child(1);
+    expect(t.type.name).toBe('table');
+    expect(t.child(0).child(0).attrs.rowspan).toBe(2);
+    expect(t.child(1).childCount).toBe(1);
+    let nested = 0;
+    t.descendants((n) => { if (n.type.name === 'table') nested++; });
+    expect(nested).toBe(1);
+    expect(lines.some((l) => l.includes('<FN1>'))).toBe(true);
+    expect(wd.footnotes.get('1')?.textContent).toBe(' Dipnot metni.');
+    expect(lines.some((l) => l.includes('<IMG>'))).toBe(true);
+    expect(lines[lines.length - 1]).toContain('madde');
+    const back = readRtf(writeRtf(wd));
+    expect(dump(back).slice(0, 1)).toEqual(lines.slice(0, 1));
+    expect(back.doc.child(1).child(0).child(0).attrs.rowspan).toBe(2);
+    expect(back.footnotes.size).toBe(1);
   });
 });
