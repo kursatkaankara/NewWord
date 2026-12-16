@@ -44,7 +44,7 @@ export function createHost(ui: UI): WordAppHost {
     setClipboardText: (text) => { sendSync('clipboard:write', { text }); },
     openUrl: (url) => send('open-url', url),
     statusBar: (text) => ui.setStatusText(text),
-    print: (ctx) => ui.printDocument(ctx),
+    print: (ctx) => ui.printDocument(ctx, true),
     exportPdf: (ctx, p) => ui.exportPdf(ctx, p),
     fileDialog: (req: FileDialogRequest) => sendSync<string[] | null>('file-dialog', req),
     confirmSave: (_ctx, name) => sendSync('confirm-save', name) ?? 'cancel',

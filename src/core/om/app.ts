@@ -5,8 +5,8 @@
  * Normal template project, the attached template project and the document's own project).
  */
 import { ComObject, defineMembers, ro, rw, method, dummy, Args, InvokeMode } from '../vba/com';
-import { toNumber, toStr, toBool, deobj, toDate, nowDate, VbRuntimeError, EMPTY, LOCALE, MISSING } from '../vba/values';
-import { VbaInterpreter, MacroHost, MacroError, FileSystem, ModuleRt } from '../vba/interpreter';
+import { toNumber, toStr, toBool, deobj, toDate, nowDate, VbRuntimeError, EMPTY, LOCALE, MISSING, Cell } from '../vba/values';
+import { VbaInterpreter, MacroHost, MacroError, FileSystem, ModuleRt, raiseHostEvent, hasEventSinks } from '../vba/interpreter';
 import { WordDocument, stripAttributes } from '../model/document';
 import { StyleSheet } from '../model/styles';
 import { readDocx } from '../formats/docx/reader';
@@ -140,6 +140,11 @@ export class WordApp {
   macrosDisabled = false;
   private untitled = 0;
   private interps = new Map<DocContext, VbaInterpreter>();
+  /**
+   * Projects that several documents use (Normal, attached templates): Word loads each once, so
+   * their module-level variables and class modules are shared by every document.
+   */
+  private shared = new Map<WordDocument, { interp: VbaInterpreter; ctx: DocContext }>();
   private runStack: { interp: VbaInterpreter; ctx: DocContext }[] = [];
   private macroAllowed = new Map<DocContext, boolean>();
   profile = new Map<string, string>();
@@ -210,12 +215,17 @@ export class WordApp {
     d.readOnlyFile = !!opts.readOnly;
     ctx.visible = opts.visible !== false;
     ctx.saved = !opts.isNew || true;
+    const prev = this.active;
     this.docs.unshift(ctx);
     this.zorder.unshift(ctx);
     this.active = ctx;
     this.host.documentOpened?.(ctx);
     if (ctx.visible) this.host.documentActivated?.(ctx);
-    if (opts.fireEvents !== false) this.fireDocumentEvent(ctx, opts.isNew ? 'New' : 'Open');
+    if (opts.fireEvents !== false) {
+      this.fireDocumentEvent(ctx, opts.isNew ? 'New' : 'Open');
+      if (this.docs.includes(ctx)) this.appEvent(opts.isNew ? 'NewDocument' : 'DocumentOpen', [d]);
+    }
+    if (this.docs.includes(ctx)) this.activationEvents(prev, ctx);
     return ctx;
   }
 
@@ -250,21 +260,40 @@ export class WordApp {
 
   activate(ctx: DocContext) {
     if (!this.docs.includes(ctx)) throw wdError(5825);
+    const prev = this.active;
     this.active = ctx;
     this.zorder = [ctx, ...this.zorder.filter((c) => c !== ctx)];
     this.host.documentActivated?.(ctx);
+    this.activationEvents(prev, ctx);
+  }
+
+  /** WindowDeactivate / WindowActivate / DocumentChange when another document becomes active. */
+  private activationEvents(prev: DocContext | null, next: DocContext | null) {
+    if (prev === next || !hasEventSinks(this.appObj)) return;
+    if (prev && this.docs.includes(prev)) { const d = this.docObj(prev); this.appEvent('WindowDeactivate', [d, d.window]); }
+    if (next) { const d = this.docObj(next); this.appEvent('WindowActivate', [d, d.window]); }
+    this.appEvent('DocumentChange', []);
   }
 
   /** Close a document. saveChanges: 0 don't save, -1 save, -2 prompt (WdSaveOptions). */
   closeDocument(ctx: DocContext, saveChanges = -2) {
     if (!this.docs.includes(ctx)) throw wdError(5825);
+    const doc = this.docObj(ctx);
+    // Application.DocumentBeforeClose(Doc, Cancel): a handler can keep the document open
+    const cancel = new Cell(false, 'boolean');
+    this.appEvent('DocumentBeforeClose', [doc, cancel]);
+    if (toBool(cancel.v)) throw wdError(4198);
+    if (!this.docs.includes(ctx)) return;
     this.fireDocumentEvent(ctx, 'Close');
+    this.raiseEvent(doc, 'Close', []);
+    if (!this.docs.includes(ctx)) return;
     if (!ctx.saved) {
       let ans: SaveAnswer = saveChanges === -1 ? 'save' : saveChanges === 0 ? 'discard' : 'cancel';
-      if (saveChanges === -2) ans = this.host.confirmSave ? this.host.confirmSave(ctx, this.docObj(ctx).name) : 'discard';
+      if (saveChanges === -2) ans = this.host.confirmSave ? this.host.confirmSave(ctx, doc.name) : 'discard';
       if (ans === 'cancel') throw wdError(4198);
-      if (ans === 'save') this.saveDocument(ctx, null, null);
+      if (ans === 'save' && !this.saveDocument(ctx, null, null)) throw wdError(4198);
     }
+    const prev = this.active;
     this.docs = this.docs.filter((c) => c !== ctx);
     this.zorder = this.zorder.filter((c) => c !== ctx);
     this.interps.delete(ctx);
@@ -273,15 +302,38 @@ export class WordApp {
     if (this.active === ctx) this.active = this.zorder[0] ?? null;
     this.host.documentClosed?.(ctx);
     if (this.active) this.host.documentActivated?.(this.active);
+    if (prev === ctx) this.activationEvents(null, this.active);
   }
 
-  /** Save a document. path null = Save (prompting for a name when new); fmt = WdSaveFormat. */
-  saveDocument(ctx: DocContext, path: string | null, fmt: number | null, encoding: number | null = null) {
+  /**
+   * Application.DocumentBeforeSave(Doc, SaveAsUI, Cancel). Returns null when a handler cancelled
+   * the save, else whether the Save As dialog is to be shown (a handler can ask for it).
+   */
+  beforeSave(ctx: DocContext, saveAsUI: boolean): boolean | null {
+    const ui = new Cell(saveAsUI, 'boolean');
+    const cancel = new Cell(false, 'boolean');
+    this.appEvent('DocumentBeforeSave', [this.docObj(ctx), ui, cancel]);
+    if (toBool(cancel.v)) return null;
+    return toBool(ui.v);
+  }
+
+  /**
+   * Save a document. path null = Save (prompting for a name when new); fmt = WdSaveFormat.
+   * Returns false when a DocumentBeforeSave handler cancelled it. `eventFired`: the caller
+   * already raised DocumentBeforeSave (the UI's Save As, before its dialog).
+   */
+  saveDocument(ctx: DocContext, path: string | null, fmt: number | null, encoding: number | null = null, eventFired = false): boolean {
     const wd = ctx.wd;
     const doc = this.docObj(ctx);
     let target = path;
+    let askName = !target && (wd.sourceFormat === 'pdf' || !wd.filePath);
+    if (!eventFired) {
+      const r = this.beforeSave(ctx, askName);
+      if (r === null) return false;
+      if (r && !askName) { askName = true; target = null; }
+    }
     if (!target) {
-      target = wd.sourceFormat === 'pdf' ? null : wd.filePath;
+      target = askName ? null : wd.filePath;
       if (!target) {
         const picked = this.host.fileDialog?.({ kind: 'save', initial: doc.name.replace(/\.[^.]+$/, '') + '.docx', title: this.lang === 'tr' ? 'Farklı Kaydet' : 'Save As' });
         if (!picked || !picked.length) throw wdError(4198);
@@ -299,7 +351,7 @@ export class WordApp {
     if (format === 17 || format === 18) {
       if (!this.host.exportPdf) throw wdError(4198);
       this.host.exportPdf(ctx, target);
-      return;
+      return true;
     }
     const now = new Date();
     wd.props.modified = now.toISOString().replace(/\.\d+Z$/, 'Z');
@@ -315,6 +367,7 @@ export class WordApp {
     ctx.saved = true;
     this.host.documentSaved?.(ctx);
     this.host.windowChanged?.(ctx);
+    return true;
   }
 
   formatOf(wd: WordDocument): number {
@@ -341,8 +394,13 @@ export class WordApp {
   }
 
   invalidateMacros(ctx?: DocContext) {
-    if (!ctx) this.interps.clear();
-    else this.interps.delete(ctx);
+    if (!ctx) { this.interps.clear(); this.shared.clear(); return; }
+    this.interps.delete(ctx);
+    // the code of Normal or of a template changed: every document that uses it starts again
+    if (this.shared.has(ctx.wd) || ctx.wd === this.normal || [...this.templates.values()].includes(ctx.wd)) {
+      this.shared.delete(ctx.wd);
+      this.interps.clear();
+    }
   }
 
   /** The user's answer from the macro security bar ("Enable Content"). */
@@ -413,7 +471,8 @@ export class WordApp {
 
   private afterProjectChange(wd: WordDocument) {
     // every interpreter that loaded this project (documents, Normal, templates) starts again
-    if (wd === this.normal) { this.interps.clear(); this.host.saveNormal?.(wd); return; }
+    if (wd === this.normal) { this.interps.clear(); this.shared.delete(wd); this.host.saveNormal?.(wd); return; }
+    this.shared.delete(wd);
     for (const c of this.docs) {
       if (c.wd === wd) {
         this.interps.delete(c);
@@ -465,26 +524,59 @@ export class WordApp {
   interpreterFor(ctx: DocContext): VbaInterpreter {
     let interp = this.interps.get(ctx);
     if (interp) return interp;
-    interp = new VbaInterpreter(this.macroHost(ctx), { locale: this.lang === 'tr' ? 'tr-TR' : 'en-US' });
+    interp = this.newInterpreter(ctx);
     const doc = this.docObj(ctx);
-    const add = (wd: WordDocument | null, projectName: string, own: boolean) => {
-      if (!wd?.vba) return;
-      for (const m of wd.vba.modules) {
-        if (!own && m.type === 'document' && !/\S/.test(stripAttributes(m.code))) continue;
-        const rt = interp!.addModule(m.name, m.type, m.code, wd.vba.name || projectName);
-        if (m.type === 'document') rt.hostBase = own ? doc : new TemplateDocBase(this, doc);
-        if (m.type === 'form') {
-          const form = new UserFormBase(this.formHost, rt, this.formDesigns(wd).get(m.name.toLowerCase()) ?? null);
-          form.interp = interp!;
-          rt.hostBase = form;
-        }
+    const addShared = (wd: WordDocument | null, projectName: string) => {
+      if (!wd?.vba || wd === ctx.wd) return;
+      const sp = this.sharedProject(wd, projectName);
+      for (const rt of sp.interp.moduleOrder) {
+        // standard and class modules: one copy (their variables keep one value for all documents)
+        if (rt.type === 'standard' || rt.type === 'class') { interp!.addSharedModule(rt); continue; }
+        // ThisDocument of a template stands for the document that uses it; forms belong to it too
+        if (rt.type === 'document' && !/\S/.test(stripAttributes(rt.code))) continue;
+        this.addProjectModule(interp!, wd, rt.name, rt.type, rt.code, rt.projectName, new TemplateDocBase(this, doc));
       }
     };
-    if (!this.normal || this.normal !== ctx.wd) add(this.normal, 'Normal', false);
-    add(this.attachedTemplateDoc(ctx), 'TemplateProject', false);
-    add(ctx.wd, 'Project', true);
+    addShared(this.normal, 'Normal');
+    addShared(this.attachedTemplateDoc(ctx), 'TemplateProject');
+    if (ctx.wd.vba) for (const m of ctx.wd.vba.modules) this.addProjectModule(interp, ctx.wd, m.name, m.type, m.code, ctx.wd.vba.name || 'Project', doc);
     this.interps.set(ctx, interp);
     return interp;
+  }
+
+  private newInterpreter(ctx: DocContext): VbaInterpreter {
+    return new VbaInterpreter(this.macroHost(ctx), { locale: this.lang === 'tr' ? 'tr-TR' : 'en-US' });
+  }
+
+  private addProjectModule(interp: VbaInterpreter, wd: WordDocument, name: string, type: ModuleRt['type'], code: string, project: string, docBase: any): ModuleRt {
+    const rt = interp.addModule(name, type, code, project);
+    if (type === 'document') rt.hostBase = docBase;
+    if (type === 'form') {
+      const form = new UserFormBase(this.formHost, rt, this.formDesigns(wd).get(name.toLowerCase()) ?? null);
+      form.interp = interp;
+      rt.hostBase = form;
+    }
+    return rt;
+  }
+
+  /** The single loaded copy of a template project (Normal or an attached template). */
+  private sharedProject(wd: WordDocument, projectName: string): { interp: VbaInterpreter; ctx: DocContext } {
+    let sp = this.shared.get(wd);
+    if (sp) return sp;
+    const ctx = new DocContext(wd);
+    const doc = new DocumentObj(this, ctx, wd === this.normal ? baseName(this.normalPath) : baseName(wd.filePath ?? 'Template.dotm'));
+    const interp = this.newInterpreter(ctx);
+    for (const m of wd.vba?.modules ?? []) this.addProjectModule(interp, wd, m.name, m.type, m.code, wd.vba!.name || projectName, doc);
+    sp = { interp, ctx };
+    this.shared.set(wd, sp);
+    return sp;
+  }
+
+  /** The document (or template) whose project an interpreter runs. */
+  private ctxOfInterp(interp: VbaInterpreter): DocContext | null {
+    for (const [c, i] of this.interps) if (i === interp) return c;
+    for (const sp of this.shared.values()) if (sp.interp === interp) return sp.ctx;
+    return this.active;
   }
 
   macroHost(ctx: DocContext): MacroHost {
@@ -547,11 +639,7 @@ export class WordApp {
   }
 
   private runInNormal(name: string, args: any[], ifExists: boolean): any {
-    const wd = this.normal!;
-    const ctx = new DocContext(wd);
-    new DocumentObj(this, ctx, 'Normal.dotm');
-    const interp = new VbaInterpreter(this.macroHost(ctx), { locale: this.lang === 'tr' ? 'tr-TR' : 'en-US' });
-    for (const m of wd.vba?.modules ?? []) interp.addModule(m.name, m.type, m.code, wd.vba!.name || 'Normal');
+    const { interp, ctx } = this.sharedProject(this.normal!, 'Normal');
     if (ifExists && !interp.findProcByName(name)) return EMPTY;
     return this.runIn(interp, ctx, () => interp.run(name, args));
   }
@@ -576,6 +664,51 @@ export class WordApp {
     }
   }
 
+  // ---- events of objects held in WithEvents variables (Application, Document, controls)
+
+  /** Raise an event of an OM object in every project that holds it WithEvents; true if a handler ran. */
+  raiseEvent(source: any, event: string, args: any[]): boolean {
+    if (this.macrosDisabled || !hasEventSinks(source)) return false;
+    return raiseHostEvent(source, event, args, (interp, run) => {
+      const c = this.ctxOfInterp(interp);
+      try {
+        if (c) this.runIn(interp, c, run); else run();
+      } catch (e: any) {
+        this.reportHandlerError(e, c);
+      }
+    });
+  }
+  /** Application events (Application_DocumentOpen …, in a class with WithEvents … As Application). */
+  appEvent(event: string, args: any[]): boolean { return this.raiseEvent(this.appObj, event, args); }
+  get hasAppEventSinks(): boolean { return !this.macrosDisabled && hasEventSinks(this.appObj); }
+
+  private reportHandlerError(e: any, ctx: DocContext | null) {
+    if (e instanceof MacroError) this.host.reportMacroError?.(e, ctx);
+    else if (e instanceof VbRuntimeError) this.host.reportMacroError?.(new MacroError({ number: e.number, description: e.description ?? '', module: '', proc: '', line: 0 }), ctx);
+    else throw e;
+  }
+
+  /** DocumentBeforePrint(Doc, Cancel): false when a handler cancelled the print. */
+  beforePrint(ctx: DocContext): boolean {
+    const cancel = new Cell(false, 'boolean');
+    this.appEvent('DocumentBeforePrint', [this.docObj(ctx), cancel]);
+    return !toBool(cancel.v);
+  }
+
+  /** WindowBeforeRightClick / WindowBeforeDoubleClick(Sel, Cancel): true when a handler cancelled. */
+  beforeClick(ctx: DocContext, kind: 'right' | 'double'): boolean {
+    if (!this.hasAppEventSinks || this.running) return false;
+    const cancel = new Cell(false, 'boolean');
+    this.appEvent(kind === 'right' ? 'WindowBeforeRightClick' : 'WindowBeforeDoubleClick', [this.docObj(ctx).selection, cancel]);
+    return toBool(cancel.v);
+  }
+
+  /** WindowSelectionChange(Sel), raised by the UI when the user moves the selection. */
+  selectionChanged(ctx: DocContext) {
+    if (!this.hasAppEventSinks || this.running || !this.docs.includes(ctx)) return;
+    this.appEvent('WindowSelectionChange', [this.docObj(ctx).selection]);
+  }
+
   /** Run Document_<event> handlers (document project first, then templates) and Auto<event>. */
   fireDocumentEvent(ctx: DocContext, ev: 'Open' | 'New' | 'Close') {
     if (this.autoMacrosDisabled) return;
@@ -584,11 +717,7 @@ export class WordApp {
     let interp: VbaInterpreter;
     try { interp = this.interpreterFor(ctx); } catch { return; }
     const run = (fn: () => void) => {
-      try { this.runIn(interp, ctx, fn); } catch (e: any) {
-        if (e instanceof MacroError) this.host.reportMacroError?.(e, ctx);
-        else if (e instanceof VbRuntimeError) this.host.reportMacroError?.(new MacroError({ number: e.number, description: e.description ?? '', module: '', proc: '', line: 0 }), ctx);
-        else throw e;
-      }
+      try { this.runIn(interp, ctx, fn); } catch (e: any) { this.reportHandlerError(e, ctx); }
     };
     const docMods = [...interp.moduleOrder].reverse().filter((m) => m.type === 'document');
     for (const m of docMods) {
@@ -611,15 +740,14 @@ export class WordApp {
     if (!ctx) {
       // no document open: the macros of the Normal template
       if (!this.normal?.vba) return [];
-      const interp = new VbaInterpreter(this.macroHost(new DocContext(this.normal)), {});
-      for (const m of this.normal.vba.modules) interp.addModule(m.name, m.type, m.code, this.normal.vba.name || 'Normal');
-      return interp.listMacros();
+      return this.sharedProject(this.normal, 'Normal').interp.listMacros();
     }
     try { return this.interpreterFor(ctx).listMacros(); } catch { return []; }
   }
 
   quit(saveChanges = -2) {
     for (const c of [...this.docs]) this.closeDocument(c, saveChanges);
+    this.appEvent('Quit', []);
     this.host.quit?.();
   }
 }
@@ -1196,7 +1324,7 @@ defineMembers(ApplicationObj, {
   Move: method(['Left', 'Top'], function () {}),
   Resize: method(['Width', 'Height'], function () {}),
   NewWindow: method([], function (this: ApplicationObj) { return this.activeDoc().window; }),
-  PrintOut: method(['Background'], function (this: ApplicationObj) { this.app.host.print?.(this.activeDoc().ctx); }),
+  PrintOut: method(['Background'], function (this: ApplicationObj) { const c = this.activeDoc().ctx; if (this.app.beforePrint(c)) this.app.host.print?.(c); }),
   Repeat: method(['Times'], function () { return false; }),
   Help: method(['HelpType'], function () {}),
   CentimetersToPoints: method(['Centimeters'], function (a: Args) { return single(toNumber(a.get(0)) * 72 / 2.54); }),

@@ -48,7 +48,17 @@ export class Parser {
       const t = this.peek();
       if (t.t === 'eof') break;
       const k = tokKey(t);
-      if (k === 'attribute' || /^def(int|lng|str|bool|byte|cur|dbl|dec|date|obj|sng|var|lngptr|lnglng)$/.test(k) || k === 'implements' || k === 'event') { this.skipLine(); continue; }
+      if (k === 'implements') {
+        this.next();
+        let n = this.expectId().lv;
+        while (this.isOp('.')) { this.next(); n = this.expectId().lv; }
+        (m.implements ??= []).push(n);
+        this.skipLine();
+        continue;
+      }
+      if (k === 'attribute' || /^def(int|lng|str|bool|byte|cur|dbl|dec|date|obj|sng|var|lngptr|lnglng)$/.test(k) || k === 'event') { this.skipLine(); continue; }
+      // event declarations ("Public Event Changed(…)") need no runtime declaration
+      if ((k === 'public' || k === 'private' || k === 'friend') && tokKey(this.peek(1)) === 'event') { this.skipLine(); continue; }
       if (k === 'version' || (k === 'begin' && this.peek(1).t === 'nl')) {
         // exported class header: VERSION 1.0 CLASS / BEGIN ... END
         if (k === 'begin') { while (!(this.isKw('end') && this.peek(1).t === 'nl') && this.peek().t !== 'eof') this.pos++; }
@@ -530,7 +540,15 @@ export class Parser {
         }
         break;
       }
-      case 'raiseevent': case 'attribute':
+      case 'raiseevent': {
+        this.next();
+        const e = this.parsePostfix();
+        this.endStmt();
+        const fn = e.k === 'call' ? e.fn : e;
+        if (fn.k !== 'id') this.err('Expected: identifier');
+        return S({ k: 'raiseevent', name: (fn as any).name, lname: (fn as any).lname, args: e.k === 'call' ? e.args : [] });
+      }
+      case 'attribute':
         this.skipLine();
         this.endStmt();
         return S({ k: 'nop' });

@@ -79,6 +79,48 @@ interface Ref { get(): any; set(v: any, isSet: boolean): void; cell?: Cell }
 
 export type ModuleType = 'standard' | 'class' | 'document' | 'form';
 
+/** A WithEvents variable that holds an event source: its handlers are <var>_<Event>. */
+interface EventSink { mod: ModuleRt; inst: VbClassInstance; lname: string }
+/** Event source (object identity) → the WithEvents variables that hold it (all projects). */
+const eventSinks = new WeakMap<object, Set<EventSink>>();
+function sourceKey(o: any): any { return o && typeof o.$identity === 'function' ? o.$identity() : o; }
+function bindSink(source: any, sink: EventSink) {
+  const k = sourceKey(source);
+  if (!k || typeof k !== 'object') return;
+  let set = eventSinks.get(k);
+  if (!set) { set = new Set(); eventSinks.set(k, set); }
+  set.add(sink);
+}
+function unbindSink(source: any, sink: EventSink) {
+  const k = sourceKey(source);
+  if (k && typeof k === 'object') eventSinks.get(k)?.delete(sink);
+}
+/** Is any WithEvents variable holding this object? */
+export function hasEventSinks(source: any): boolean {
+  const k = sourceKey(source);
+  const set = k && typeof k === 'object' ? eventSinks.get(k) : undefined;
+  return !!set && set.size > 0;
+}
+/**
+ * Raise an event of a host object (Application, Document…) in every project that holds it in a
+ * WithEvents variable. Cell arguments are passed ByRef (Cancel). `wrap` runs each handler
+ * (the host uses it to mark a macro as running and to report errors).
+ */
+export function raiseHostEvent(source: any, event: string, args: any[], wrap: (interp: VbaInterpreter, run: () => void) => void): boolean {
+  const k = sourceKey(source);
+  const set = k && typeof k === 'object' ? eventSinks.get(k) : undefined;
+  if (!set || !set.size) return false;
+  let ran = false;
+  for (const s of [...set]) {
+    if (s.inst.terminated) { set.delete(s); continue; }
+    const p = s.mod.findProc(`${s.lname}_${event.toLowerCase()}`);
+    if (!p || p.kind !== 'sub') continue;
+    ran = true;
+    wrap(s.inst.interp, () => s.inst.interp.runProc(s.mod, p, args, s.inst));
+  }
+  return ran;
+}
+
 export class ModuleRt {
   lname: string;
   ast: ModuleAst | null = null;
@@ -245,6 +287,16 @@ export class VbaInterpreter {
     return m;
   }
 
+  /**
+   * Use a module of another interpreter (a project shared by several documents, such as
+   * Normal): its module-level variables keep one value for all of them, as in Word.
+   */
+  addSharedModule(m: ModuleRt): ModuleRt {
+    this.modules.set(m.lname, m);
+    this.moduleOrder.push(m);
+    return m;
+  }
+
   removeModules(predicate: (m: ModuleRt) => boolean) {
     this.moduleOrder = this.moduleOrder.filter((m) => !predicate(m));
     this.modules.clear();
@@ -349,14 +401,14 @@ export class VbaInterpreter {
   /** Run a procedure; Cell arguments are passed ByRef. */
   runProcRefs(mod: ModuleRt, proc: ProcDecl, args: any[] = []): any { return this.runProc(mod, proc, args); }
 
-  runProc(mod: ModuleRt, proc: ProcDecl, args: any[] = []): any {
+  runProc(mod: ModuleRt, proc: ProcDecl, args: any[] = [], instance?: VbClassInstance | null): any {
     for (const m of this.moduleOrder) if (m.compileError && m === mod) throw new MacroError(m.compileError);
     setLocale(this.locale);
     const outer = this.depth === 0;
     if (outer) { this.steps = 0; this.err.clear(); }
     try {
       this.initModule(mod);
-      const inst = mod.isClassLike ? mod.predeclared : null;
+      const inst = instance !== undefined ? instance : mod.isClassLike ? mod.predeclared : null;
       // a Cell argument is passed by reference (event parameters such as Cancel)
       return this.callProc(mod, proc, inst, args.map((v) => (v instanceof Cell ? { value: v.v, ref: { get: () => v.v, set: (x: any) => { v.v = x; }, cell: v } } : { value: v, ref: null })), null);
     } catch (e: any) {
@@ -459,6 +511,8 @@ export class VbaInterpreter {
     if (isSet) {
       if (v !== null && !isObjectValue(v)) throw new VbRuntimeError(424);
       if (c.t !== 'variant' && !c.t.startsWith('obj:') && c.t !== 'object') throw new VbRuntimeError(13);
+      const sink = (c as any).sink as EventSink | undefined;
+      if (sink) { if (c.v) unbindSink(c.v, sink); if (v) bindSink(v, sink); }
       c.v = v;
       return;
     }
@@ -521,7 +575,11 @@ export class VbaInterpreter {
   }
 
   initInstanceFields(inst: VbClassInstance) {
-    for (const [lname, v] of inst.mod.varDecls) inst.fields.set(lname, this.makeCell(v.decl, inst.mod));
+    for (const [lname, v] of inst.mod.varDecls) {
+      const c = this.makeCell(v.decl, inst.mod);
+      if (v.decl.withEvents) (c as any).sink = { mod: inst.mod, inst, lname } as EventSink;
+      inst.fields.set(lname, c);
+    }
   }
 
   // ------------------------------------------------------------ name resolution
@@ -845,6 +903,11 @@ export class VbaInterpreter {
       const fld = inst.fields.get(lname);
       if (fld) return pos.length ? this.indexValue(this.readCell(fld), pos.map((a) => a.value)) : this.readCell(fld);
     }
+    // a call through an interface the class implements (Implements IShape → IShape_Area)
+    for (const iface of m.ast?.implements ?? []) {
+      const alt = `${iface}_${lname}`;
+      if (m.procs.has(alt)) return this.invokeInstance(inst, mode, alt, pos, named, value);
+    }
     if (inst.base) {
       const vals = this.valuesOf({ pos, named });
       return inst.base.$invoke(mode, lname, vals.pos, vals.named, value);
@@ -930,7 +993,7 @@ export class VbaInterpreter {
         if (v === null) return false;
         const tn = e.type.toLowerCase().split('.').pop()!;
         if (tn === 'object') return isObjectValue(v);
-        return typeName(v).toLowerCase() === tn || (v instanceof VbClassInstance && v.mod.lname === tn);
+        return typeName(v).toLowerCase() === tn || (v instanceof VbClassInstance && (v.mod.lname === tn || !!v.mod.ast?.implements?.includes(tn)));
       }
       case 'addressof': return e.name;
       case 'id': return this.evalId(e.lname, e.name, f);
@@ -1499,6 +1562,20 @@ export class VbaInterpreter {
       case 'name': {
         const fs = this.requireFs();
         fs.rename(toStr(this.evalExpr(s.from, f)), toStr(this.evalExpr(s.to, f)));
+        return;
+      }
+      case 'raiseevent': {
+        // only a class instance raises events; the handlers run in the projects that hold it
+        const src = f.instance;
+        if (!src) return;
+        const set = eventSinks.get(sourceKey(src));
+        if (!set || !set.size) return;
+        const ev = this.evalArgs(s.args, f);
+        for (const sink of [...set]) {
+          if (sink.inst.terminated) { set.delete(sink); continue; }
+          const p = sink.mod.findProc(`${sink.lname}_${s.lname}`);
+          if (p && p.kind === 'sub') sink.inst.interp.callProc(sink.mod, p, sink.inst, ev.pos, null);
+        }
         return;
       }
       case 'randomize': {

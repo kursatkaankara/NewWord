@@ -567,3 +567,139 @@ End Sub` });
     expect(st.controls.find((c: any) => c.name === 'Frame1').children[0].value).toBe('frame');
   });
 });
+
+describe('Normal project and application events', () => {
+  function normalTemplate(modules: { name: string; type: 'standard' | 'class' | 'document'; code: string }[]) {
+    const normal = new WordDocument(docFromText(''));
+    normal.isTemplate = true;
+    normal.vba = { name: 'Normal', raw: null, dirty: true, modules: [{ name: 'ThisDocument', type: 'document', code: '' }, ...modules] };
+    return normal;
+  }
+
+  it('keeps one Normal project: its module variables are shared by every document', () => {
+    const out: string[] = [];
+    const normal = normalTemplate([{ name: 'NewMacros', type: 'standard', code: 'Public Counter As Long\nSub Bump()\n  Counter = Counter + 1\n  Debug.Print "c=" & Counter\nEnd Sub' }]);
+    const app = new WordApp({ msgBox: () => 1, inputBox: () => '', debugPrint: (t) => out.push(t.trim()) }, { lang: 'en', normal });
+    app.runMacro('Bump', [], null);
+    const a = app.addDocument(new WordDocument(docFromText('a')), { fireEvents: false });
+    app.runMacro('Bump', [], a);
+    const b = app.addDocument(new WordDocument(docFromText('b')), { fireEvents: false });
+    app.runMacro('Bump', [], b);
+    app.runMacro('NewMacros.Bump', [], a);
+    expect(out).toEqual(['c=1', 'c=2', 'c=3', 'c=4']);
+    // editing the Normal project starts it again (as Reset does in the VBE)
+    app.invalidateMacros();
+    app.runMacro('Bump', [], b);
+    expect(out[out.length - 1]).toBe('c=1');
+  });
+
+  it('raises Application events in a WithEvents class (with ByRef Cancel)', () => {
+    const out: string[] = [];
+    const normal = normalTemplate([
+      { name: 'EventClass', type: 'class', code: `
+Public WithEvents App As Word.Application
+Private blocked As Boolean
+Private Sub App_NewDocument(ByVal Doc As Document)
+  Debug.Print "new " & Doc.Name
+End Sub
+Private Sub App_DocumentChange()
+  Debug.Print "change " & ActiveDocument.Name
+End Sub
+Private Sub App_WindowActivate(ByVal Doc As Document, ByVal Wn As Window)
+  Debug.Print "activate " & Doc.Name
+End Sub
+Private Sub App_DocumentBeforeClose(ByVal Doc As Document, Cancel As Boolean)
+  Debug.Print "beforeclose " & Doc.Name
+  If Not blocked Then blocked = True: Cancel = True
+End Sub
+Private Sub App_DocumentBeforeSave(ByVal Doc As Document, SaveAsUI As Boolean, Cancel As Boolean)
+  Debug.Print "beforesave " & Doc.Name & " " & SaveAsUI
+  Cancel = True
+End Sub
+Private Sub App_DocumentBeforePrint(ByVal Doc As Document, Cancel As Boolean)
+  Debug.Print "beforeprint"
+  Cancel = True
+End Sub
+Private Sub App_Quit()
+  Debug.Print "quit"
+End Sub` },
+      { name: 'Startup', type: 'standard', code: `
+Public X As EventClass
+Sub AutoExec()
+  Set X = New EventClass
+  Set X.App = Application
+End Sub
+Sub PrintIt()
+  ActiveDocument.PrintOut
+End Sub` },
+    ]);
+    let printed = 0;
+    let quitCalled = 0;
+    const app = new WordApp({ msgBox: () => 1, inputBox: () => '', debugPrint: (t) => out.push(t.trim()), print: () => { printed++; }, quit: () => { quitCalled++; } }, { lang: 'en', normal });
+    app.fireAutoExec();
+    const d1 = app.newDocument();
+    const d2 = app.newDocument();
+    expect(out.splice(0)).toEqual(['new Document1', 'activate Document1', 'change Document1', 'new Document2', 'activate Document2', 'change Document2']);
+    app.activate(d1);
+    expect(out.splice(0)).toEqual(['activate Document1', 'change Document1']);
+    app.activate(d2);
+    out.length = 0;
+    // the first close is cancelled by the handler: Word reports "Command failed" (4198)
+    expect(() => app.closeDocument(d2, 0)).toThrow(/4198|Command failed/);
+    expect(app.docs).toContain(d2);
+    expect(app.saveDocument(d1, 'never.docx', null)).toBe(false);
+    app.runMacro('PrintIt', [], d1);
+    expect(printed).toBe(0);
+    expect(out.splice(0)).toEqual(['beforeclose Document2', 'beforesave Document1 False', 'beforeprint']);
+    app.quit(0);
+    expect(out).toEqual(['beforeclose Document2', 'activate Document1', 'change Document1', 'beforeclose Document1', 'quit']);
+    expect(quitCalled).toBe(1);
+  });
+
+  it('a class can handle the events of UserForm controls it holds WithEvents', async () => {
+    const { splitAttributes } = await import('../src/core/vba/ovba');
+    const wd = readDocx(new Uint8Array(readFileSync(FX + 'userform-oletools.docm')));
+    const form = wd.vba!.modules.find((m) => m.name === 'UserFormTEST1')!;
+    form.code = splitAttributes(form.code).attrs.join('\r\n') + '\r\n' + `
+Private h As BtnHandler
+Private Sub UserForm_Initialize()
+  Set h = New BtnHandler
+  Set h.Btn = CommandButton1
+  Set h.Txt = TextBox1
+End Sub
+Private Sub CommandButton1_Click()
+  Debug.Print "form click"
+  Me.Hide
+End Sub
+`;
+    wd.vba!.modules.push({ name: 'BtnHandler', type: 'class', code: `
+Public WithEvents Btn As MSForms.CommandButton
+Public WithEvents Txt As MSForms.TextBox
+Private Sub Btn_Click()
+  Debug.Print "class click " & Btn.Name
+End Sub
+Private Sub Txt_Change()
+  Debug.Print "class change " & Txt.Text
+End Sub
+Private Sub Txt_Enter()
+  Debug.Print "class enter (never: container event)"
+End Sub` });
+    wd.vba!.modules.push({ name: 'Module9', type: 'standard', code: 'Sub Test()\n  UserFormTEST1.Show\n  Debug.Print "after"\nEnd Sub' });
+    wd.vba!.dirty = true;
+    const out: string[] = [];
+    const app = new WordApp({
+      msgBox: () => 1, inputBox: () => '', debugPrint: (t) => out.push(t.replace(/\r?\n$/, '')),
+      showUserForm: (f) => {
+        const events = [
+          { control: 'TextBox1', event: 'Enter' },
+          { control: 'TextBox1', event: 'Change', value: 'x' },
+          { control: 'CommandButton1', event: 'Click' },
+        ];
+        while (f.visible && events.length) f.uiEvent(events.shift()!);
+      },
+    }, { lang: 'en' });
+    app.addDocument(wd, { fireEvents: false });
+    app.runMacro('Module9.Test');
+    expect(out).toEqual(['class change x', 'form click', 'class click CommandButton1', 'after']);
+  });
+});

@@ -81,6 +81,7 @@ export type Stmt = { line: number } & (
   | { k: 'input'; file: Expr; targets: Expr[] }
   | { k: 'name'; from: Expr; to: Expr }
   | { k: 'randomize'; seed: Expr | null }
+  | { k: 'raiseevent'; name: string; lname: string; args: Arg[] }
   | { k: 'nop' }
 );
 
@@ -116,4 +117,6 @@ export interface ModuleAst {
   types: TypeDecl[];
   enums: EnumDecl[];
   declares: DeclareDecl[];
+  /** Interfaces named by Implements (lower case). */
+  implements?: string[];
 }

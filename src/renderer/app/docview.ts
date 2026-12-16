@@ -40,6 +40,8 @@ export interface DocViewHost {
   editHeader(view: DocView, kind: 'header' | 'footer', page: number): void;
   editNote(view: DocView, kind: 'footnote' | 'endnote', id: string): void;
   contextMenu(view: DocView, e: MouseEvent): void;
+  /** Application.WindowBeforeDoubleClick: true when a macro cancelled the double click. */
+  beforeDoubleClick?(view: DocView): boolean;
   openLink(href: string): void;
 }
 
@@ -95,6 +97,7 @@ export class DocView {
         if (node.type.name === 'footnote_ref') { this.host.editNote(this, node.attrs.kind === 'endnote' ? 'endnote' : 'footnote', node.attrs.id); return true; }
         return false;
       },
+      handleDoubleClick: () => this.host.beforeDoubleClick?.(this) ?? false,
       transformPastedText: (text) => text.replace(/\r\n?/g, '\n'),
     });
     ctx.attachView(this.view);

@@ -576,3 +576,71 @@ describe('MS-OFORMS colors', () => {
     expect(colorToCss(0x00ff00)).toBe('#00ff00');
   });
 });
+
+describe('VBA class events and interfaces', () => {
+  it('RaiseEvent reaches WithEvents handlers, ByRef arguments come back', () => {
+    const h = makeHost();
+    const interp = new VbaInterpreter(h.host, { locale: 'en-US' });
+    interp.addModule('CCounter', 'class', `Public Event Changed(ByVal NewValue As Long, Cancel As Boolean)
+Private mValue As Long
+Public Sub Add(n As Long)
+  Dim c As Boolean
+  RaiseEvent Changed(mValue + n, c)
+  If Not c Then mValue = mValue + n
+End Sub
+Public Property Get Value() As Long
+  Value = mValue
+End Property`);
+    interp.addModule('CWatcher', 'class', `Private WithEvents mCounter As CCounter
+Public Sub Watch(c As CCounter)
+  Set mCounter = c
+End Sub
+Public Sub Release()
+  Set mCounter = Nothing
+End Sub
+Private Sub mCounter_Changed(ByVal NewValue As Long, Cancel As Boolean)
+  Debug.Print "changed " & NewValue
+  If NewValue > 10 Then Cancel = True
+End Sub`);
+    interp.addModule('Module1', 'standard', `Sub Main()
+  Dim c As New CCounter, w As New CWatcher
+  c.Add 1
+  w.Watch c
+  c.Add 4
+  c.Add 20
+  Debug.Print "value " & c.Value
+  w.Release
+  c.Add 2
+  Debug.Print "value " & c.Value
+End Sub`);
+    interp.run('Main');
+    expect(h.out).toEqual(['changed 5', 'changed 25', 'value 5', 'value 7']);
+  });
+
+  it('Implements: calls through the interface reach Iface_Member, TypeOf sees the interface', () => {
+    const h = makeHost();
+    const interp = new VbaInterpreter(h.host, { locale: 'en-US' });
+    interp.addModule('IShape', 'class', `Public Function Area() As Double
+End Function
+Public Property Get Name() As String
+End Property`);
+    interp.addModule('CSquare', 'class', `Implements IShape
+Public Side As Double
+Private Function IShape_Area() As Double
+  IShape_Area = Side * Side
+End Function
+Private Property Get IShape_Name() As String
+  IShape_Name = "kare"
+End Property`);
+    interp.addModule('Module1', 'standard', `Sub Main()
+  Dim sq As New CSquare
+  sq.Side = 3
+  Dim s As IShape
+  Set s = sq
+  Debug.Print s.Name & " " & s.Area
+  Debug.Print (TypeOf s Is IShape) & " " & (TypeOf sq Is CSquare)
+End Sub`);
+    interp.run('Main');
+    expect(h.out).toEqual(['kare 9', 'True True']);
+  });
+});

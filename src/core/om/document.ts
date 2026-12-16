@@ -378,7 +378,7 @@ defineMembers(WindowObj, {
   ToggleShowAllReviewers: method([], function () {}),
   ToggleRibbon: method([], function () {}),
   NewWindow: method([], function (this: WindowObj) { return this; }),
-  PrintOut: method([], function (this: WindowObj) { this.doc.app.host.print?.(this.doc.ctx); }),
+  PrintOut: method([], function (this: WindowObj) { if (this.doc.app.beforePrint(this.doc.ctx)) this.doc.app.host.print?.(this.doc.ctx); }),
   GetPoint: method(['ScreenPixelsLeft', 'ScreenPixelsTop', 'ScreenPixelsWidth', 'ScreenPixelsHeight', 'obj'], function () {}),
   RangeFromPoint: method(['x', 'y'], function (this: WindowObj) { return this.doc.range(0, 0); }),
   Next: ro(function (this: WindowObj) { const o = this.doc.app.windowOrder(); const i = o.indexOf(this.doc.ctx); return o[i + 1]?.om?.window ?? null; }),
@@ -757,6 +757,7 @@ defineMembers(DocumentObj, {
   Activate: method([], function (this: DocumentObj) { this.activate(); }),
   Select: method([], function (this: DocumentObj) { const m = this.ctx.main.map; this.ctx.selectW(this.ctx.main, 0, m.length); }),
   PrintOut: method(['Background', 'Append', 'Range', 'OutputFileName', 'From', 'To', 'Item', 'Copies', 'Pages', 'PageType', 'PrintToFile', 'Collate', 'FileName', 'ActivePrinterMacGX', 'ManualDuplexPrint'], function (this: DocumentObj, a) {
+    if (!this.app.beforePrint(this.ctx)) return;
     if (a.has(3) && str(a, 3)) this.app.host.exportPdf?.(this.ctx, str(a, 3));
     else this.app.host.print?.(this.ctx);
   }),

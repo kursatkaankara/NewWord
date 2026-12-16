@@ -7,6 +7,7 @@ import { ComObject, InvokeMode, Args } from '../vba/com';
 import { ControlDesign, FormDesign, FontDesign } from '../vba/forms';
 import { VbArray, EMPTY, NULL, toStr, toNumber, toBool, deobj, VbRuntimeError, Cell, MISSING } from '../vba/values';
 import type { VbaInterpreter, ModuleRt } from '../vba/interpreter';
+import { raiseHostEvent, hasEventSinks } from '../vba/interpreter';
 
 export interface ControlState {
   name: string; type: string; left: number; top: number; width: number; height: number;
@@ -561,6 +562,8 @@ function cssToColor(c: string | null, def: number): number {
 let nextFormId = 1;
 
 /** Host base of a UserForm module (Me): Show / Hide go to the UI, controls come from the design. */
+const EXTENDER_EVENTS = new Set(['enter', 'exit', 'beforeupdate', 'afterupdate']);
+
 export class UserFormBase extends ComObject {
   props = new Map<string, any>();
   controls = new Map<string, FormControlObj>();
@@ -629,7 +632,14 @@ export class UserFormBase extends ComObject {
     interp.runProcRefs(this.mod, proc, args);
     return true;
   }
-  fireControl(control: string, event: string, args: any[]) { this.runEvent(`${control}_${event}`, args); }
+  fireControl(control: string, event: string, args: any[]) {
+    this.runEvent(`${control}_${event}`, args);
+    // a class module can hold the control in a WithEvents variable ("control arrays"); the
+    // container's events (Enter, Exit, BeforeUpdate, AfterUpdate) do not reach such handlers
+    if (EXTENDER_EVENTS.has(event.toLowerCase())) return;
+    const c = this.controls.get(control.toLowerCase());
+    if (c && hasEventSinks(c)) raiseHostEvent(c, event, args, (_interp, run) => run());
+  }
   fireForm(event: string, args: any[] = []) { return this.runEvent(`UserForm_${event}`, args); }
 
   /** Called by the interpreter right after the default instance is created (Load). */

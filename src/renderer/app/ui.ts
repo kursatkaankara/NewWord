@@ -51,6 +51,7 @@ export class UI implements DocViewHost {
   macroRunning = false;
   private blocked = new WeakSet<DocContext>();
   private warned = new WeakSet<DocContext>();
+  private lastSelKey = '';
   private statusText = '';
   private wordCountTimer: any = null;
   private ribbonTimer: any = null;
@@ -293,6 +294,9 @@ export class UI implements DocViewHost {
       for (const v of this.views.values()) v.detach();
       this.setStatusText(t('status.macro'));
     } else {
+      // where a macro left the selection is not a WindowSelectionChange (Word raises it for the user)
+      const a = this.app.active;
+      if (a) { const sel = a.state.selection; this.lastSelKey = `${sel.from}:${sel.to}`; }
       for (const v of this.views.values()) v.reattach();
       this.setStatusText('');
       this.updateAll();
@@ -306,13 +310,20 @@ export class UI implements DocViewHost {
 
   onChange(view: DocView, docChanged: boolean) {
     if (view !== this.active) return;
+    if (this.app.hasAppEventSinks && !this.app.running) {
+      // Application.WindowSelectionChange, raised after the transaction (handlers may edit)
+      const s = view.ctx.state.selection;
+      const key = `${s.from}:${s.to}`;
+      if (key !== this.lastSelKey) { this.lastSelKey = key; setTimeout(() => this.app.selectionChanged(view.ctx), 0); }
+    }
     if (docChanged) { this.scheduleWordCount(); this.renderTabs(); this.updateTitle(); }
     this.scheduleRibbon();
   }
 
   editHeader(view: DocView, kind: 'header' | 'footer', page: number) { this.dialogs.headerFooter(view, kind, page); }
   editNote(view: DocView, kind: 'footnote' | 'endnote', id: string) { this.dialogs.noteEditor(view, kind, id); }
-  contextMenu(view: DocView, e: MouseEvent) { this.dialogs.contextMenu(view, e); }
+  contextMenu(view: DocView, e: MouseEvent) { if (!this.app.beforeClick(view.ctx, 'right')) this.dialogs.contextMenu(view, e); }
+  beforeDoubleClick(view: DocView): boolean { return this.app.beforeClick(view.ctx, 'double'); }
   openLink(href: string) {
     if (href.startsWith('#')) { this.command('goto.bookmark:' + href.slice(1)); return; }
     send('open-url', href);
@@ -370,8 +381,7 @@ export class UI implements DocViewHost {
     const fmt = this.app.formatOf(wd);
     if (!this.confirmFormat(ctx, fmt)) return this.saveAs(ctx);
     try {
-      this.app.saveDocument(ctx, null, null);
-      return true;
+      return this.app.saveDocument(ctx, null, null);
     } catch (e: any) {
       if (e instanceof VbRuntimeError && e.number === 4198) return false;
       this.dialogs.message(`${t('err.save')}\n\n${describeError(e).description}`, 'error');
@@ -381,6 +391,8 @@ export class UI implements DocViewHost {
 
   saveAs(ctx: DocContext | null = this.active?.ctx ?? null): boolean {
     if (!ctx) return false;
+    // Application.DocumentBeforeSave(Doc, SaveAsUI:=True, Cancel) before the dialog
+    if (this.app.beforeSave(ctx, true) === null) return false;
     const wd = ctx.wd;
     const name = this.app.docObj(ctx).name.replace(/\.[^.]+$/, '');
     const preferred = wd.hasMacros() ? (wd.isTemplate ? 15 : 13) : wd.isTemplate ? 14 : 12;
@@ -398,7 +410,7 @@ export class UI implements DocViewHost {
     if (fmt === 12 && wd.hasMacros() && /\.docx$/i.test(target) === false) fmt = 13;
     if (!this.confirmFormat(ctx, fmt)) return false;
     try {
-      this.app.saveDocument(ctx, target, fmt, fmt === 2 || fmt === 7 ? 65001 : null);
+      if (!this.app.saveDocument(ctx, target, fmt, fmt === 2 || fmt === 7 ? 65001 : null, true)) return false;
       if (fmt === 17) this.setStatusText(t('exported', path.basename(target)), 4000);
       return true;
     } catch (e: any) {
@@ -442,8 +454,10 @@ export class UI implements DocViewHost {
     if (typeof r === 'string' && r.startsWith('ERROR:')) throw new VbRuntimeError(5096, r.slice(6));
   }
 
-  printDocument(ctx: DocContext | null = this.active?.ctx ?? null) {
+  /** Print (macros raise DocumentBeforePrint themselves before they ask for it). */
+  printDocument(ctx: DocContext | null = this.active?.ctx ?? null, fromMacro = false) {
     if (!ctx) return;
+    if (!fromMacro && !this.app.beforePrint(ctx)) return;
     const job = this.withLayout(ctx, (v) => buildPrintHtml(this, v));
     send('print', job);
   }
@@ -487,6 +501,7 @@ export class UI implements DocViewHost {
       if (e instanceof VbRuntimeError && e.number === 4198) { send('close-cancelled'); return; }
       if (e instanceof MacroError) { this.reportMacroError(e, null); return; }
     }
+    this.app.appEvent('Quit', []);
     send('quit');
   }
 
