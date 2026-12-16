@@ -12,6 +12,8 @@ import { StyleSheet } from '../model/styles';
 import { readDocx } from '../formats/docx/reader';
 import { writeDocx } from '../formats/docx/writer';
 import { DocContext } from './story';
+import { UserFormBase } from './userform';
+import { readFormDesigns, FormDesign } from '../vba/forms';
 import { Clip } from './edit';
 import { DocumentObj, WindowsObj } from './document';
 import { WD_CONSTANTS, wdError } from './constants';
@@ -62,8 +64,9 @@ export interface WordAppHost {
   /** Ask whether macros of a document may run (macro security). */
   allowMacros?(ctx: DocContext): boolean;
   reportMacroError?(err: MacroError, ctx: DocContext | null): void;
-  showUserForm?(form: any, modal: boolean): void;
-  hideUserForm?(form: any): void;
+  /** Display a UserForm; for a modal form, return only once it is hidden or unloaded (form.visible false). */
+  showUserForm?(form: UserFormBase, modal: boolean): void;
+  hideUserForm?(form: UserFormBase): void;
   checkInterrupt?(): boolean;
   beep?(): void;
   sleep?(ms: number): void;
@@ -352,6 +355,28 @@ export class WordApp {
     } catch { return null; }
   }
 
+  private designCache = new WeakMap<object, Map<string, FormDesign>>();
+  /** UserForm designs of a document's VBA project (parsed once). */
+  formDesigns(wd: WordDocument): Map<string, FormDesign> {
+    const vba = wd.vba;
+    if (!vba) return new Map();
+    let d = this.designCache.get(vba);
+    if (!d) {
+      d = readFormDesigns(vba.raw, vba.modules.filter((m) => m.type === 'form').map((m) => m.name));
+      this.designCache.set(vba, d);
+    }
+    return d;
+  }
+  /** What UserForms need from the host. */
+  get formHost() {
+    const h = this.host;
+    return {
+      showUserForm: h.showUserForm ? (f: UserFormBase, modal: boolean) => h.showUserForm!(f, modal) : undefined,
+      hideUserForm: (f: UserFormBase) => h.hideUserForm?.(f),
+      refresh: () => h.refresh?.(),
+    };
+  }
+
   /** The VBA interpreter for a document (Normal + attached template + document projects). */
   interpreterFor(ctx: DocContext): VbaInterpreter {
     let interp = this.interps.get(ctx);
@@ -364,7 +389,11 @@ export class WordApp {
         if (!own && m.type === 'document' && !/\S/.test(stripAttributes(m.code))) continue;
         const rt = interp!.addModule(m.name, m.type, m.code, wd.vba.name || projectName);
         if (m.type === 'document') rt.hostBase = own ? doc : new TemplateDocBase(this, doc);
-        if (m.type === 'form') rt.hostBase = new UserFormBase(this, rt);
+        if (m.type === 'form') {
+          const form = new UserFormBase(this.formHost, rt, this.formDesigns(wd).get(m.name.toLowerCase()) ?? null);
+          form.interp = interp!;
+          rt.hostBase = form;
+        }
       }
     };
     if (!this.normal || this.normal !== ctx.wd) add(this.normal, 'Normal', false);
@@ -534,55 +563,6 @@ class TemplateDocBase extends ComObject {
   $invoke(mode: InvokeMode, name: string, pos: any[] = [], named: Map<string, any> | null = null, value?: any) { return this.doc.$invoke(mode, name, pos, named, value); }
 }
 
-/** Host base of a UserForm module: Show / Hide go to the UI, controls are created by it. */
-export class UserFormBase extends ComObject {
-  props = new Map<string, any>();
-  controls = new Map<string, any>();
-  visible = false;
-  constructor(public app: WordApp, public mod: ModuleRt) { super(); }
-  get className() { return 'UserForm'; }
-  $has(name: string) { return super.$has(name) || this.controls.has(name.toLowerCase()); }
-  $missingMember(mode: InvokeMode, name: string, pos: any[], _named: any, value?: any): any {
-    const l = name.toLowerCase();
-    const c = this.controls.get(l);
-    if (c) return mode === 'let' || mode === 'set' ? c.$invoke(mode, c.defaultMember || 'value', [], null, value) : pos.length ? c.$invoke('get', c.defaultMember || 'value', pos) : c;
-    if (mode === 'let' || mode === 'set') { this.props.set(l, value); return undefined; }
-    if (this.props.has(l)) return this.props.get(l);
-    return EMPTY;
-  }
-}
-defineMembers(UserFormBase, {
-  Show: method(['Modal'], function (this: UserFormBase, a) {
-    if (!this.app.host.showUserForm) throw new VbRuntimeError(424, 'UserForms are not available in this environment.');
-    this.visible = true;
-    this.app.host.showUserForm(this, !a.has(0) || toNumber(a.get(0)) !== 0);
-  }),
-  Hide: method([], function (this: UserFormBase) { this.visible = false; this.app.host.hideUserForm?.(this); }),
-  Visible: rw(function (this: UserFormBase) { return this.visible; }, function (this: UserFormBase, v) { if (toBool(v)) this.$invoke('call', 'Show'); else this.$invoke('call', 'Hide'); }),
-  Caption: rw(function (this: UserFormBase) { return this.props.get('caption') ?? this.mod.name; }, function (this: UserFormBase, v) { this.props.set('caption', toStr(v)); }),
-  Name: ro(function (this: UserFormBase) { return this.mod.name; }),
-  Controls: ro(function (this: UserFormBase) { return new FormControlsObj(this); }),
-  Repaint: method([], function (this: UserFormBase) { this.app.host.refresh?.(); }),
-  Move: method(['Left', 'Top', 'Width', 'Height'], function () {}),
-  PrintForm: method([], function () {}),
-  SetFocus: method([], function () {}),
-});
-
-class FormControlsObj extends ComObject {
-  constructor(public form: UserFormBase) { super(); }
-  get className() { return 'Controls'; }
-  $enum() { return [...this.form.controls.values()]; }
-}
-defineMembers(FormControlsObj, {
-  Count: ro(function (this: FormControlsObj) { return this.form.controls.size; }),
-  Item: ro(function (this: FormControlsObj, a) {
-    const v = deobj(a.get(0));
-    const list = [...this.form.controls.values()];
-    const c = typeof v === 'number' ? list[v] : this.form.controls.get(toStr(v).toLowerCase());
-    if (!c) throw new VbRuntimeError(-2147024809, 'Could not find the specified object.');
-    return c;
-  }, ['Index']),
-}, 'Item');
 
 // ------------------------------------------------------------------ Documents
 

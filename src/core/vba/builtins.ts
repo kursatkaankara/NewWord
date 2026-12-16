@@ -618,6 +618,14 @@ export function createBuiltins(interp: VbaInterpreter): Map<string, Builtin> {
     const r = interp.host.inputBox(toStr(a.get(0, '')), a.has(1) ? toStr(a.get(1)) : 'Microsoft Word', a.has(2) ? toStr(a.get(2)) : '');
     return r === null ? '' : r;
   });
+  // Load / Unload of UserForms (the form object's base does the work)
+  def('Load', ['Object'], (a) => { const o = a.get(0); return o === MISSING ? undefined : undefined; });
+  def('Unload', ['Object'], (a) => {
+    const o = a.get(0);
+    const base = o && (o.base ?? o);
+    if (base && typeof base.$unload === 'function') base.$unload(1);
+    else throw new VbRuntimeError(361, "Can't load or unload this object");
+  });
   def('DoEvents', [], () => {
     interp.host.refresh?.();
     if (interp.host.checkInterrupt?.()) throw new VbRuntimeError(18, 'Code execution has been interrupted');

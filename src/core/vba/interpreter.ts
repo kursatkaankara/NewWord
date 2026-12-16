@@ -294,6 +294,8 @@ export class VbaInterpreter {
     } else if (m.type === 'document' || m.type === 'form') {
       m.predeclared = new VbClassInstance(this, m, m.hostBase);
       this.initInstanceFields(m.predeclared);
+      // a UserForm is loaded: its controls exist, then UserForm_Initialize runs
+      if (m.type === 'form' && m.hostBase && typeof m.hostBase.$onLoad === 'function') m.hostBase.$onLoad();
     }
   }
 
@@ -344,6 +346,9 @@ export class VbaInterpreter {
     return this.runProc(found.mod, found.proc, args);
   }
 
+  /** Run a procedure; Cell arguments are passed ByRef. */
+  runProcRefs(mod: ModuleRt, proc: ProcDecl, args: any[] = []): any { return this.runProc(mod, proc, args); }
+
   runProc(mod: ModuleRt, proc: ProcDecl, args: any[] = []): any {
     for (const m of this.moduleOrder) if (m.compileError && m === mod) throw new MacroError(m.compileError);
     setLocale(this.locale);
@@ -352,7 +357,8 @@ export class VbaInterpreter {
     try {
       this.initModule(mod);
       const inst = mod.isClassLike ? mod.predeclared : null;
-      return this.callProc(mod, proc, inst, args.map((v) => ({ value: v, ref: null })), null);
+      // a Cell argument is passed by reference (event parameters such as Cancel)
+      return this.callProc(mod, proc, inst, args.map((v) => (v instanceof Cell ? { value: v.v, ref: { get: () => v.v, set: (x: any) => { v.v = x; }, cell: v } } : { value: v, ref: null })), null);
     } catch (e: any) {
       if (e instanceof EndSignal) { if (outer) this.resetState(); return EMPTY; }
       if (e instanceof MacroError) throw e;

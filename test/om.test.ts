@@ -481,3 +481,89 @@ End Sub`);
     expect(run()).toEqual(['Fancy-1  0 ']);
   });
 });
+
+describe('UserForms', () => {
+  it('loads the designed controls and runs their events like Word', async () => {
+    const { splitAttributes } = await import('../src/core/vba/ovba');
+    const wd = readDocx(new Uint8Array(readFileSync(FX + 'userform-oletools.docm')));
+    const form = wd.vba!.modules.find((m) => m.name === 'UserFormTEST1')!;
+    form.code = splitAttributes(form.code).attrs.join('\r\n') + '\r\n' + `
+Private Sub UserForm_Initialize()
+  Debug.Print "init " & TextBox1.Value & " " & Label1.Caption & " " & CheckBox1.Value & " " & Me.Caption
+  ComboBox1.AddItem "elma"
+  ComboBox1.AddItem "armut"
+  ListBox1.List = Array("a", "b", "c")
+  Frame1.TextBox2.Value = "frame"
+End Sub
+Private Sub TextBox1_Change()
+  Debug.Print "change " & TextBox1.Text
+End Sub
+Private Sub OptionButton1_Click()
+  Debug.Print "option " & OptionButton1.Value
+End Sub
+Private Sub CommandButton1_Click()
+  Debug.Print "ok " & ListBox1.Value & " " & ListBox1.ListIndex & " " & ListBox1.ListCount & " " & TextBox2.Text
+  Me.Hide
+End Sub
+Private Sub UserForm_QueryClose(Cancel As Integer, CloseMode As Integer)
+  Debug.Print "qc " & CloseMode
+End Sub
+Private Sub UserForm_Terminate()
+  Debug.Print "term"
+End Sub
+`;
+    wd.vba!.modules.push({ name: 'Module9', type: 'standard', code: `
+Sub Test()
+  UserFormTEST1.Show
+  Debug.Print "after " & UserFormTEST1.TextBox1.Value & " " & UserFormTEST1.Controls.Count
+  Unload UserFormTEST1
+  Debug.Print UserFormTEST1.TextBox1.Value
+  Dim c As Object
+  Set c = UserFormTEST1.Controls.Add("Forms.CommandButton.1", "btnNew")
+  c.Caption = "Yeni"
+  Debug.Print UserFormTEST1.btnNew.Caption & " " & TypeName(c)
+  UserFormTEST1.ComboBox1.ListIndex = 1
+  Debug.Print UserFormTEST1.ComboBox1.Value
+End Sub` });
+    wd.vba!.dirty = true;
+    const out: string[] = [];
+    const shown: any[] = [];
+    const host: WordAppHost = {
+      msgBox: () => 1, inputBox: () => '', debugPrint: (t) => out.push(t.replace(/\r?\n$/, '')),
+      showUserForm: (f, modal) => {
+        shown.push(f.state());
+        const events = [
+          { control: 'TextBox1', event: 'Change', value: 'yeni' },
+          { control: 'OptionButton1', event: 'Click', value: true },
+          { control: 'ListBox1', event: 'Click', listIndex: 1 },
+          { control: 'CommandButton1', event: 'Click' },
+        ];
+        expect(modal).toBe(true);
+        while (f.visible && events.length) f.uiEvent(events.shift()!);
+        expect(f.takeUpdates().controls.map((c) => c.name).sort()).toEqual(['ListBox1', 'OptionButton1', 'TextBox1']);
+      },
+    };
+    const app = new WordApp(host, { lang: 'en' });
+    app.addDocument(wd, { fireEvents: false });
+    app.runMacro('Module9.Test');
+    expect(out).toEqual([
+      'init heyhey Label1-test True UserForm1_capt',
+      'change yeni',
+      'option True',
+      'ok b 1 3 frame',
+      'after yeni 18',
+      'qc 1',
+      'term',
+      'init heyhey Label1-test True UserForm1_capt',
+      'heyhey',
+      'Yeni CommandButton',
+      'armut',
+    ]);
+    const st = shown[0];
+    expect(st.caption).toBe('UserForm1_capt');
+    expect(Math.round(st.width)).toBe(419);
+    const tb = st.controls.find((c: any) => c.name === 'TextBox1');
+    expect([tb.type, Math.round(tb.left), Math.round(tb.top), tb.value, tb.font.name]).toEqual(['TextBox', 138, 24, 'heyhey', 'Tahoma']);
+    expect(st.controls.find((c: any) => c.name === 'Frame1').children[0].value).toBe('frame');
+  });
+});
