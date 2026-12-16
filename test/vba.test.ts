@@ -563,3 +563,16 @@ End Sub`).out).toEqual([' 3628800  610 ']);
     expect(nums[2]).toBeCloseTo(0.5795186, 6);
   });
 });
+
+describe('MS-OFORMS colors', () => {
+  it('keeps system colors symbolic and converts RGB colors', async () => {
+    const { oleColor } = await import('../src/core/vba/forms');
+    const { colorToCss } = await import('../src/core/om/userform');
+    expect(oleColor(0x8000000f)).toBe('sys:15');
+    expect(oleColor(-2147483633)).toBe('sys:15');
+    expect(oleColor(0x0000ff)).toBe('#ff0000');
+    expect(oleColor(0x00ff8000)).toBe('#0080ff');
+    expect(colorToCss(0x80000012)).toBe('sys:18');
+    expect(colorToCss(0x00ff00)).toBe('#00ff00');
+  });
+});

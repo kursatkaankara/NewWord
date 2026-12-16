@@ -247,6 +247,8 @@ span.nw-gap { display: block; }
 .fx { flex: 1; }
 .font-preview, .symbol-preview { border: 1px solid #ccc; background: #fff; height: 60px; display: flex; align-items: center; justify-content: center; overflow: hidden; white-space: nowrap; margin-top: 8px; border-radius: 4px; }
 .font-top { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 8px; }
+.font-top > * { min-width: 0; }
+.font-top input, .font-top select { width: 100%; min-width: 0; }
 .symbol-grid { display: grid; grid-template-columns: repeat(16, 28px); gap: 1px; max-height: 260px; overflow: auto; background: #ddd; border: 1px solid #ccc; }
 .symbol-grid button { min-width: 0 !important; width: 28px; height: 28px; padding: 0 !important; border: none !important; border-radius: 0 !important; background: #fff; font-size: 16px; box-shadow: none !important; }
 .symbol-grid button.on, .symbol-grid button:hover { background: #1b6ff0 !important; color: #fff; }

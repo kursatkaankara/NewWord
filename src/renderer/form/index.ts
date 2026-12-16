@@ -75,7 +75,7 @@ function applyLook(el: HTMLElement, c: ControlState, defaultBack: string | null,
   else if (defaultBack && opaque) el.style.background = defaultBack;
   const fx = ({ 1: 'fx-raised', 2: 'fx-sunken', 3: 'fx-etched', 6: 'fx-bump' } as Record<number, string>)[c.specialEffect];
   if (c.borderStyle === 1) { el.classList.add('bordered'); const bc = color(c.borderColor); if (bc) el.style.borderColor = bc; }
-  else if (fx && !['TextBox', 'ListBox', 'ComboBox', 'CommandButton', 'ToggleButton'].includes(c.type)) el.classList.add(fx);
+  else if (fx && !['TextBox', 'ListBox', 'ComboBox', 'CommandButton', 'ToggleButton', 'CheckBox', 'OptionButton'].includes(c.type)) el.classList.add(fx);
 }
 
 function alignCss(a: number): string { return a === 2 ? 'center' : a === 3 ? 'right' : 'left'; }

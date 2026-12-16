@@ -154,9 +154,10 @@ export class Dialogs {
       b.addEventListener('mousedown', (e) => { e.preventDefault(); fn(); view.focus(); });
       bar.append(b);
     };
-    btn('<b>K</b>', t('btn.bold'), () => toggleMark(schema.marks.bold, { val: true })(view.state, view.dispatch));
-    btn('<i>T</i>', t('btn.italic'), () => toggleMark(schema.marks.italic, { val: true })(view.state, view.dispatch));
-    btn('<u>A</u>', t('btn.underline'), () => toggleMark(schema.marks.underline, { val: 'single' })(view.state, view.dispatch));
+    const tr = getLang() === 'tr';
+    btn(`<b>${tr ? 'K' : 'B'}</b>`, t('btn.bold'), () => toggleMark(schema.marks.bold, { val: true })(view.state, view.dispatch));
+    btn(`<i>${tr ? 'T' : 'I'}</i>`, t('btn.italic'), () => toggleMark(schema.marks.italic, { val: true })(view.state, view.dispatch));
+    btn(`<u>${tr ? 'A' : 'U'}</u>`, t('btn.underline'), () => toggleMark(schema.marks.underline, { val: 'single' })(view.state, view.dispatch));
     const align = (a: string) => () => {
       const { from, to } = view.state.selection;
       const tr = view.state.tr;

@@ -546,7 +546,7 @@ function transpose(m: string[][]): string[][] {
 
 export function colorToCss(v: number): string {
   v = v >>> 0;
-  if ((v & 0xff000000) === 0x80000000) return `sys:${v & 0xff}`;
+  if ((v >>> 24) === 0x80) return `sys:${v & 0xff}`;
   const r = v & 0xff, g = (v >> 8) & 0xff, b = (v >> 16) & 0xff;
   return '#' + [r, g, b].map((x) => x.toString(16).padStart(2, '0')).join('');
 }

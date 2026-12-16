@@ -41,16 +41,12 @@ const HIMETRIC_PT = 72 / 2540;
 const hm = (v: number) => Math.round(v * HIMETRIC_PT * 100) / 100;
 
 /** OLE_COLOR → CSS colour (system colours mapped to the usual Windows/Mac values). */
-const SYSTEM_COLORS: Record<number, string> = {
-  0x00: '#c8c8c8', 0x01: '#3a6ea5', 0x02: '#0054e3', 0x03: '#7a96df', 0x04: '#f0f0f0', 0x05: '#ffffff', 0x06: '#646464',
-  0x07: '#000000', 0x08: '#000000', 0x09: '#ffffff', 0x0a: '#b4b4b4', 0x0b: '#f4f7fc', 0x0c: '#ababab', 0x0d: '#0078d7',
-  0x0e: '#ffffff', 0x0f: '#f0f0f0', 0x10: '#a0a0a0', 0x11: '#6d6d6d', 0x12: '#000000', 0x13: '#000000', 0x14: '#ffffff',
-  0x15: '#696969', 0x16: '#e3e3e3', 0x17: '#000000', 0x18: '#ffffe1',
-};
 export function oleColor(v: number | undefined | null): string | null {
   if (v == null) return null;
   v >>>= 0;
-  if ((v & 0xff000000) === 0x80000000) return SYSTEM_COLORS[v & 0xff] ?? '#f0f0f0';
+  // system colors stay symbolic (BackColor then reads back as &H8000000F like in Word);
+  // the form window maps them to the colors of the Windows classic scheme
+  if ((v >>> 24) === 0x80) return `sys:${v & 0xff}`;
   const r = v & 0xff, g = (v >> 8) & 0xff, b = (v >> 16) & 0xff;
   return '#' + [r, g, b].map((x) => x.toString(16).padStart(2, '0')).join('');
 }

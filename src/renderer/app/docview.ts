@@ -102,8 +102,15 @@ export class DocView {
     this.installLayout();
     this.pageLayer.addEventListener('dblclick', (e) => this.onLayerDblClick(e as MouseEvent));
     this.content.addEventListener('dblclick', (e) => {
-      const fn = (e.target as HTMLElement).closest?.('.nw-note') as HTMLElement | null;
-      if (fn) this.host.editNote(this, fn.dataset.kind as any, fn.dataset.id!);
+      const target = e.target as HTMLElement;
+      const fn = target.closest?.('.nw-note') as HTMLElement | null;
+      if (fn) { this.host.editNote(this, fn.dataset.kind as any, fn.dataset.id!); return; }
+      // the page sheets are behind the text: a double click in a top or bottom margin
+      // (the content padding or a page gap) opens that page's header or footer
+      if (this.mode === 'print' && (target === this.content || target === this.view.dom || target.classList.contains('nw-gap'))) {
+        const hit = this.hitHeader(e as MouseEvent);
+        if (hit) { e.preventDefault(); this.host.editHeader(this, hit.kind, hit.page); }
+      }
     });
     new ResizeObserver(() => this.schedulePaginate()).observe(this.root);
     this.schedulePaginate(0);
@@ -208,7 +215,8 @@ export class DocView {
       this.ctx.onTransaction(tr);
       this.schedulePaginate();
     }
-    this.host.onChange(this, tr.docChanged);
+    // the pagination's own transactions (gap decorations only) are not edits
+    if (tr.docChanged || tr.selectionSet || !tr.getMeta(layoutKey)) this.host.onChange(this, tr.docChanged);
   }
 
   /** A macro is about to run: the object model edits the document without the view. */
@@ -678,7 +686,32 @@ export class DocView {
 
   // ------------------------------------------------------------------ layout info for the object model
 
-  private get layoutValid() { return !this.detached && this.layoutDoc === this.ctx.state.doc; }
+  private get layoutValid() { return this.ensureLayout(); }
+
+  /**
+   * Make sure the pages match the document before the object model reads them. Word keeps
+   * paginating while a macro runs, so a detached view (macro running) lays out the macro's
+   * current state now; the result is reused until the document changes again.
+   */
+  private ensureLayout(): boolean {
+    if (this.mode !== 'print' || !this.root.isConnected || this.root.offsetParent === null) return false;
+    const st = this.ctx.state;
+    if (this.layoutDoc === st.doc) return true;
+    if (!this.detached) {
+      clearTimeout(this.paginateTimer);
+      this.paginateTimer = null;
+      this.paginate();
+      return this.layoutDoc === this.ctx.state.doc;
+    }
+    if (st !== this.view.state) {
+      if ((st as any).config === (this.view.state as any).config) this.view.updateState(st);
+      else this.view.updateState(this.createState(st.doc, st.selection.from, st.selection.to));
+    }
+    this.detached = false;
+    try { this.paginate(); } finally { this.detached = true; }
+    this.ctx.replaceHeadlessState(this.view.state);
+    return this.layoutDoc === this.ctx.state.doc;
+  }
   private estimate<T>(fn: () => T): T {
     const saved = this.ctx.layout;
     this.ctx.layout = null;
@@ -724,7 +757,13 @@ export class DocView {
   };
 
   /** Page of the cursor (1-based) for the status bar. */
-  currentPage(): number { return this.layoutInfo.pageOf(this.view.state.selection.head); }
+  currentPage(): number {
+    // for the status bar: the last layout (its breaks follow the edits) without forcing a new one
+    const pm = this.view.state.selection.head;
+    let n = 1;
+    for (const b of this.breaks) if (b.pos <= pm) n++;
+    return n;
+  }
 
   /** Scroll so that page n is at the top. */
   scrollToPage(n: number) {

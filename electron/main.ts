@@ -56,6 +56,11 @@ function openFiles(paths: string[]) {
   }
 }
 
+// An error in a main-process callback must not stop the app with a blocking error box
+// (the document window may be waiting for a synchronous reply): log it instead.
+process.on('uncaughtException', (err) => { console.error('[main] uncaught exception:', err); });
+process.on('unhandledRejection', (err) => { console.error('[main] unhandled rejection:', err); });
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -275,7 +280,8 @@ ipcMain.on('form:open', (e, state: any, modal: boolean) => {
   });
   const f: FormWin = { id: state.id, win: w, state, modal, queue: [], waiter: null, allowClose: false, owner: e.sender, disabled: [] };
   forms.set(state.id, f);
-  formByContents.set(w.webContents.id, f);
+  const contentsId = w.webContents.id; // webContents can no longer be read once the window is destroyed
+  formByContents.set(contentsId, f);
   if (modal) {
     for (const other of BrowserWindow.getAllWindows()) if (other !== w && other.isEnabled()) { other.setEnabled(false); f.disabled.push(other); }
   }
@@ -296,7 +302,7 @@ ipcMain.on('form:open', (e, state: any, modal: boolean) => {
     for (const d of f.disabled) if (!d.isDestroyed()) d.setEnabled(true);
     f.disabled = [];
     forms.delete(f.id);
-    formByContents.delete(w.webContents?.id ?? -1);
+    formByContents.delete(contentsId);
     if (f.waiter) { f.waiter.returnValue = { closed: true }; f.waiter = null; }
   });
   e.returnValue = true;
