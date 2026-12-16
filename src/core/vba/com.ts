@@ -56,8 +56,10 @@ export abstract class ComObject {
     if (mode === 'let' || mode === 'set') {
       if (spec.set) { spec.set.call(this, value, args); return undefined; }
       if (spec.get) {
-        const target = spec.get.call(this, args);
-        if (target instanceof ComObject && target.defaultMember) return target.$invoke(mode, target.defaultMember, [], null, value);
+        // Obj.Prop(args) = v where Prop takes no parameters: the arguments go to Prop's default member
+        const noParams = !spec.params || !spec.params.length;
+        const target = spec.get.call(this, noParams ? Args.empty : args);
+        if (target instanceof ComObject && target.defaultMember) return target.$invoke(mode, target.defaultMember, noParams ? pos : [], noParams ? named : null, value);
       }
       throw new VbRuntimeError(438);
     }

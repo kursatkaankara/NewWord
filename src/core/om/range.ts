@@ -1008,7 +1008,7 @@ export class RangeObj extends RangeBase {
     if (e < s) e = s;
     this.ws = s; this.we = e;
     const from = m.toPM(s, 'start');
-    this.live.set(from, e === s ? from : Math.max(from, m.toPM(e, 'end')));
+    this.live.set(from, e === s ? from : Math.max(from, m.toPMLiveEnd(e)));
   }
 }
 

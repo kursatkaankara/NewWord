@@ -1151,7 +1151,9 @@ export class ListFormatObj extends ComObject {
     if (wd.numbering.isBullet(numId, ilvl)) return 2;
     const num = wd.numbering.nums.get(numId)!;
     const abs = wd.numbering.abstracts.get(num.abstractId);
-    if (abs && (abs.multiLevelType === 'multilevel' || abs.levels.some((l) => /%[2-9]/.test(l.lvlText)))) return 4;
+    if (abs && abs.multiLevelType === 'multilevel') return 4;
+    // without a declared type: outline numbering when a level shows the number of another level
+    if (abs && !abs.multiLevelType && abs.levels.some((l) => [...l.lvlText.matchAll(/%(\d)/g)].some((m) => +m[1] !== l.ilvl + 1))) return 4;
     return 3;
   }
   setNum(numId: string | null, ilvlFn?: (seg: ParaSeg) => number) {
@@ -1251,7 +1253,7 @@ defineMembers(ListFormatObj, {
 }, 'ListType');
 
 /** A list: the contiguous run of paragraphs sharing the list of the first paragraph. */
-class ListObj extends ComObject {
+export class ListObj extends ComObject {
   constructor(public src: SpanSource) { super(); }
   get className() { return 'List'; }
   span(): [number, number] {

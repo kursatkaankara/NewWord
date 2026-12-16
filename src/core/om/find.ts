@@ -427,9 +427,9 @@ export class FindObj extends ComObject {
     const sm = story.map;
     const ss = Math.min(scopeStart, s), se = Math.max(scopeEnd, e);
     this.last = {
-      hit: new LivePos(story, sm.toPM(s), sm.toPM(e, 'end'), -1, 1),
+      hit: new LivePos(story, sm.toPM(s), sm.toPMLiveEnd(e), -1, 1),
       scopeStart: new LivePos(story, sm.toPM(ss), sm.toPM(ss)),
-      scopeEnd: new LivePos(story, sm.toPM(se, 'end'), sm.toPM(se, 'end')),
+      scopeEnd: new LivePos(story, sm.toPMLiveEnd(se), sm.toPMLiveEnd(se)),
       wrapped: false,
     };
     return true;

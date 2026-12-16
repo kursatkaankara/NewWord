@@ -170,6 +170,12 @@ export class TextMap {
     return p.pm + p.len;
   }
 
+  /** PM position to track the end of a range that stops at Word position w (after the final mark: end of the story). */
+  toPMLiveEnd(w: number): number {
+    if (w >= this.length) return this.doc.content.size;
+    return this.toPM(w, 'end');
+  }
+
   /** ProseMirror position → Word position. */
   fromPM(pm: number): number {
     const segs = this.segs;
